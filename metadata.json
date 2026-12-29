@@ -1,0 +1,6 @@
+{
+  "name": "Cheese Chase",
+  "description": "A fun, easy-to-play cartoon cat and mouse game built for Free4Talk voice rooms and solo play.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
