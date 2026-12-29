@@ -471,7 +471,7 @@ export function updateAiCat(sim: SimState, dt: number): { moveX: number; moveY: 
   }
 
   // Trigger telegraphed pounce when mouse is in clear sight and fair range
-  const difficultyBoost = sim.phase === 'title' ? 0 : sim.kitchenIndex * 0.14;
+  const difficultyBoost = sim.phase === 'title' || sim.phase === 'lobby' ? 0 : sim.kitchenIndex * 0.14;
   if (
     los &&
     dist < 185 + difficultyBoost * 45 &&
@@ -537,7 +537,8 @@ export function triggerCatSlip(sim: SimState, trap: PowerUpItem): void {
   c.hitFlashTimer = 0.14;
   c.scaleX = 1.28;
   c.scaleY = 0.76;
-  if (sim.phase !== 'title') {
+  const isDemo = sim.phase === 'title' || sim.phase === 'lobby';
+  if (!isDemo) {
     sim.slipsTriggered += 1;
     sim.tricksCount += 1;
     sim.score += 25;
@@ -545,7 +546,7 @@ export function triggerCatSlip(sim: SimState, trap: PowerUpItem): void {
   }
   sim.hitstopTimer = 0.045;
   sim.shakeTrauma = Math.min(1, sim.shakeTrauma + 0.55);
-  sim.events.push({ type: 'slip', x: c.x, y: c.y, text: sim.phase === 'title' ? undefined : 'SLIP! +25' });
+  sim.events.push({ type: 'slip', x: c.x, y: c.y, text: isDemo ? undefined : 'SLIP! +25' });
 }
 
 export function stepSimulation(
@@ -568,7 +569,7 @@ export function stepSimulation(
   }
 
   sim.elapsed += dt;
-  const isDemo = sim.phase === 'title';
+  const isDemo = sim.phase === 'title' || sim.phase === 'lobby';
 
   if (!isDemo) {
     sim.timeRemaining = Math.max(0, sim.timeRemaining - dt);
@@ -594,7 +595,11 @@ export function stepSimulation(
 
   // --- Mouse Control ---
   const m = sim.mouse;
-  const useMouseAi = isDemo || (!sim.aiDisabledForMouse && sim.mode === 'cat');
+  const useMouseAi =
+    isDemo ||
+    (sim.mode === 'room'
+      ? Boolean(sim.roomMouseIsAi)
+      : !sim.aiDisabledForMouse && sim.mode === 'cat');
   const mIn = useMouseAi ? computeAiMouseInput(sim) : mouseInput;
 
   if (mIn.trapPressed && !isDemo) {
@@ -644,7 +649,11 @@ export function stepSimulation(
 
   // --- Cat Control ---
   const c = sim.cat;
-  const useCatAi = isDemo || (!sim.aiDisabledForCat && sim.mode === 'mouse');
+  const useCatAi =
+    isDemo ||
+    (sim.mode === 'room'
+      ? Boolean(sim.roomCatIsAi)
+      : !sim.aiDisabledForCat && sim.mode === 'mouse');
 
   let cx = 0;
   let cy = 0;

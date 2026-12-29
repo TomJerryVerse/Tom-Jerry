@@ -1,4 +1,4 @@
-import { Flame, Home, Play, RotateCcw, Star, Trophy } from 'lucide-react';
+import { Eye, Flame, Home, Play, RotateCcw, Star, Trophy } from 'lucide-react';
 import { BADGE_DEFS } from '../game/progress';
 import type { HudSnapshot } from '../game/types';
 import { CatMiniIcon, CheeseIcon, MouseMiniIcon } from './Icons';
@@ -9,6 +9,7 @@ interface StatusModalProps {
   onRestart: () => void;
   onNextKitchen: () => void;
   onTitle: () => void;
+  onSoloPractice?: () => void;
 }
 
 export function StatusModal({
@@ -17,6 +18,7 @@ export function StatusModal({
   onRestart,
   onNextKitchen,
   onTitle,
+  onSoloPractice,
 }: StatusModalProps) {
   if (hud.phase !== 'paused' && hud.phase !== 'victory' && hud.phase !== 'gameover') {
     return null;
@@ -24,28 +26,43 @@ export function StatusModal({
 
   const isPaused = hud.phase === 'paused';
   const isVictory = hud.phase === 'victory';
+  const isRoom = hud.mode === 'room' && hud.isFree4Talk && !hud.roomIsSoloPractice;
+  const isOwner = hud.myRole === 'OWNER';
+  const isSpectator = isRoom && hud.roomSeat === 'spectator';
 
   const heading = isPaused
     ? 'Paused'
-    : isVictory
-      ? hud.mode === 'local2p'
-        ? hud.winner === 'cat'
-          ? 'Tom Wins!'
-          : 'Jerry Wins!'
+    : isRoom
+      ? hud.winner === 'cat'
+        ? 'Tom Wins!'
+        : 'Jerry Wins!'
+      : isVictory
+        ? hud.mode === 'local2p'
+          ? hud.winner === 'cat'
+            ? 'Tom Wins!'
+            : 'Jerry Wins!'
+          : hud.mode === 'cat'
+            ? 'Gotcha, Jerry!'
+            : 'Jerry Escaped!'
         : hud.mode === 'cat'
-          ? 'Gotcha, Jerry!'
-          : 'Jerry Escaped!'
-      : hud.mode === 'cat'
-        ? 'Jerry Got Away!'
-        : hud.timeRemaining <= 0
-          ? 'Time Up!'
-          : 'Caught by Tom!';
+          ? 'Jerry Got Away!'
+          : hud.timeRemaining <= 0
+            ? 'Time Up!'
+            : 'Caught by Tom!';
 
   const subtext = isPaused
-    ? `${hud.kitchenName} · Take a quick breather`
-    : isVictory
-      ? 'Classic slapstick win! Ready for the next kitchen?'
-      : 'Grab a Frying Pan to BONK Tom or drop a Banana Peel!';
+    ? isRoom && !isOwner
+      ? `${hud.kitchenName} · Paused by room owner`
+      : `${hud.kitchenName} · Take a quick breather`
+    : isRoom
+      ? isSpectator
+        ? 'Fun match! Owner can start a rematch or return to the lobby.'
+        : isVictory
+          ? 'You won this round! Rematch or swap sides in the lobby.'
+          : 'Close round! Ask the owner for a rematch or switch roles.'
+      : isVictory
+        ? 'Classic slapstick win! Ready for the next kitchen?'
+        : 'Grab a Frying Pan to BONK Tom or drop a Banana Peel!';
 
   return (
     <div
@@ -58,6 +75,8 @@ export function StatusModal({
         <div className="flex items-center justify-center w-14 h-14 rounded-2xl bg-[#F5B727] cartoon-outline-sm">
           {isPaused ? (
             <CheeseIcon className="w-9 h-9" />
+          ) : isSpectator ? (
+            <Eye className="w-8 h-8 text-[#2A211B]" />
           ) : isVictory ? (
             <Trophy className="w-8 h-8 text-[#2A211B]" />
           ) : hud.winner === 'cat' ? (
@@ -67,8 +86,8 @@ export function StatusModal({
           )}
         </div>
 
-        {/* 3-Star Rating Row on Victory */}
-        {isVictory && (
+        {/* 3-Star Rating Row on Solo Victory */}
+        {!isRoom && isVictory && (
           <div className="flex items-center justify-center gap-2 -mt-1" aria-label={`${hud.starsEarned} of 3 stars earned`}>
             {[0, 1, 2].map((i) => {
               const filled = i < hud.starsEarned;
@@ -91,7 +110,22 @@ export function StatusModal({
           <h2 className="font-display text-3xl font-bold text-[#2A211B] leading-tight">
             {heading}
           </h2>
-          {!isPaused && (hud.rankTitle || hud.isNewBest || hud.winStreak > 1) && (
+          {!isPaused && isRoom && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+              <span
+                className={`text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-lg ${
+                  isSpectator
+                    ? 'bg-[#EEDFB9] text-[#2A211B] border-2 border-[#2A211B]'
+                    : isVictory
+                      ? 'bg-[#4A7856] text-[#FAF3E0]'
+                      : 'bg-[#2A211B] text-[#FAF3E0]'
+                }`}
+              >
+                {isSpectator ? 'Spectator View' : isVictory ? 'You Won!' : 'Defeat'}
+              </span>
+            </div>
+          )}
+          {!isPaused && !isRoom && (hud.rankTitle || hud.isNewBest || hud.winStreak > 1) && (
             <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
               {hud.rankTitle && (
                 <span className="text-[11px] font-extrabold uppercase tracking-wider bg-[#2A211B] text-[#FAF3E0] px-2.5 py-0.5 rounded-lg">
@@ -114,8 +148,8 @@ export function StatusModal({
           <p className="mt-1.5 text-sm font-bold text-[#6B4423]">{subtext}</p>
         </div>
 
-        {/* Newly unlocked medals */}
-        {!isPaused && hud.newBadges.length > 0 && (
+        {/* Newly unlocked medals (solo) */}
+        {!isPaused && !isRoom && hud.newBadges.length > 0 && (
           <div className="flex flex-wrap items-center justify-center gap-1.5 w-full">
             {hud.newBadges.map((id) => {
               const def = BADGE_DEFS.find((b) => b.id === id);
@@ -161,62 +195,84 @@ export function StatusModal({
           </div>
         </div>
 
-        {/* Primary & Secondary Actions */}
-        <div className="flex flex-col gap-2.5 w-full mt-1">
-          {isPaused ? (
-            <button
-              type="button"
-              onClick={onResume}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
-            >
-              <Play className="w-5 h-5 fill-[#2A211B]" />
-              <span>Resume</span>
-            </button>
-          ) : isVictory && hud.mode === 'mouse' ? (
-            <button
-              type="button"
-              data-start="true"
-              onClick={onNextKitchen}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
-            >
-              <Play className="w-5 h-5 fill-[#2A211B]" />
-              <span>Next Kitchen</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-start="true"
-              onClick={onRestart}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
-            >
-              <RotateCcw className="w-5 h-5" />
-              <span>Play Again</span>
-            </button>
-          )}
-
-          <div className="grid grid-cols-2 gap-2">
-            {isPaused && (
+        {/* Actions */}
+        {isRoom && !isOwner ? (
+          <div className="flex flex-col gap-2 w-full mt-1">
+            <div className="w-full rounded-2xl bg-[#EFE3CA] border-2 border-[#2A211B] px-4 py-3 text-xs sm:text-sm font-extrabold text-[#2A211B]">
+              {hud.ownerLeft
+                ? 'Room owner disconnected.'
+                : isPaused
+                  ? 'Waiting for room owner to resume...'
+                  : 'Waiting for room owner to continue...'}
+            </div>
+            {hud.ownerLeft && onSoloPractice && (
               <button
                 type="button"
-                onClick={onRestart}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#EEDFB9] px-4 py-2.5 text-sm font-extrabold text-[#2A211B] cartoon-btn cursor-pointer"
+                onClick={onSoloPractice}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4" />
-                <span>Restart</span>
+                <Play className="w-5 h-5 fill-[#2A211B]" />
+                <span>Play Solo</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={onTitle}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#EEDFB9] px-4 py-2.5 text-sm font-extrabold text-[#2A211B] cartoon-btn cursor-pointer ${
-                isPaused ? '' : 'col-span-2'
-              }`}
-            >
-              <Home className="w-4 h-4" />
-              <span>Title</span>
-            </button>
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-col gap-2.5 w-full mt-1">
+            {isPaused ? (
+              <button
+                type="button"
+                onClick={onResume}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
+              >
+                <Play className="w-5 h-5 fill-[#2A211B]" />
+                <span>Resume</span>
+              </button>
+            ) : !isRoom && isVictory && hud.mode === 'mouse' ? (
+              <button
+                type="button"
+                data-start="true"
+                onClick={onNextKitchen}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
+              >
+                <Play className="w-5 h-5 fill-[#2A211B]" />
+                <span>Next Kitchen</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-start="true"
+                onClick={onRestart}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#F5B727] px-6 py-3 font-display text-lg font-bold text-[#2A211B] cartoon-btn cursor-pointer"
+              >
+                <RotateCcw className="w-5 h-5" />
+                <span>Play Again</span>
+              </button>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              {isPaused && (
+                <button
+                  type="button"
+                  onClick={onRestart}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#EEDFB9] px-4 py-2.5 text-sm font-extrabold text-[#2A211B] cartoon-btn cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Restart</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onTitle}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#EEDFB9] px-4 py-2.5 text-sm font-extrabold text-[#2A211B] cartoon-btn cursor-pointer ${
+                  isPaused ? '' : 'col-span-2'
+                }`}
+              >
+                <Home className="w-4 h-4" />
+                <span>{isRoom ? 'Back to Lobby' : 'Title'}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

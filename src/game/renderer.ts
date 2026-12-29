@@ -176,7 +176,7 @@ export class CartoonRenderer {
     // Fit arena cleanly with comfortable margin on desktop and Free4Talk iframes
     const padX = Math.max(10, Math.min(28, viewportW * 0.025));
     const padTop = Math.max(66, viewportH * 0.092);
-    const padBottom = sim.phase === 'title' ? 50 : Math.max(62, viewportH * 0.088);
+    const padBottom = sim.phase === 'title' || sim.phase === 'lobby' ? 50 : Math.max(62, viewportH * 0.088);
     const availW = Math.max(200, viewportW - padX * 2);
     const availH = Math.max(180, viewportH - padTop - padBottom);
     const scale = Math.min(availW / k.width, availH / k.height);

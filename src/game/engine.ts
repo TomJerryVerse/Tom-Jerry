@@ -9,6 +9,19 @@ import {
   type PlayerProgress,
 } from './progress';
 import {
+  applyKitchenSelection,
+  applyRolePick,
+  applySnapshot,
+  canOwnerStartMatch,
+  createInitialLobby,
+  getParticipantSeat,
+  getSpectatorCount,
+  pruneDisconnectedSeats,
+  sanitizeInput,
+  serializeSnapshot,
+  type RoomLobbyState,
+} from './roomState';
+import {
   CAT_LUNGE_COOLDOWN,
   createSim,
   emptyInput,
@@ -22,7 +35,9 @@ import type {
   NetMessage,
   PlayerRole,
   PlayMode,
+  RoomSeat,
   SimState,
+  WorldEvent,
 } from './types';
 
 export class GameEngine {
@@ -38,6 +53,10 @@ export class GameEngine {
   private lastTime = 0;
   private hudThrottle = 0;
   private netSendTimer = 0;
+  private snapshotSeq = 0;
+  private lastSnapshotApplied = -1;
+  private inputSeq = 0;
+  private lastInputSignature = '';
   private lastWholeSecond = 99;
   private width = 1280;
   private height = 720;
@@ -55,15 +74,23 @@ export class GameEngine {
     clientY: 0,
   };
 
+  // Remote inputs buffered on the Owner (for Guest Jerry / Tom)
+  private remoteMouseHeld: InputState = emptyInput();
+  private remoteCatHeld: InputState = emptyInput();
+  private remoteMouseDashQueued = false;
+  private remoteMouseTrapQueued = false;
+  private remoteCatDashQueued = false;
+
   // Free4Talk room state
   private isFree4Talk = false;
   private ownerLeft = false;
+  private roomIsSoloPractice = false;
   private myId = '';
   private myRole: F4TRole | '' = '';
   private roomParticipants: F4TParticipant[] = [];
   private displayMode: F4TDisplayMode | '' = '';
-  private catPlayerId = '';
-  private mousePlayerId = '';
+  private lobby: RoomLobbyState = createInitialLobby();
+  private roundEndHandled = false;
 
   // Persistent progression (stars, win streak, badges)
   private progress: PlayerProgress;
@@ -88,10 +115,12 @@ export class GameEngine {
         this.isFree4Talk = true;
         this.myId = me.id;
         this.myRole = me.role;
+        this.enterSharedLobbyIfReady();
         this.emitHud(true);
       },
       onParticipants: (list) => {
         this.isFree4Talk = true;
+        const prevIds = new Set(this.roomParticipants.map((p) => p.id));
         const hadOwner = this.roomParticipants.some((p) => p.role === 'OWNER');
         const hasOwner = list.some((p) => p.role === 'OWNER');
         if (hadOwner && !hasOwner) {
@@ -100,7 +129,32 @@ export class GameEngine {
           this.ownerLeft = false;
         }
         this.roomParticipants = list;
-        this.assignRoomRoles();
+        this.enterSharedLobbyIfReady();
+
+        if (this.myRole === 'OWNER' && !this.roomIsSoloPractice) {
+          const pruned = pruneDisconnectedSeats(this.lobby, list);
+          if (pruned.changed) {
+            this.lobby = pruned.next;
+            // Clear buffered inputs if a seated player left
+            if (!this.lobby.mousePlayerId) {
+              this.remoteMouseHeld = emptyInput();
+              this.remoteMouseDashQueued = false;
+              this.remoteMouseTrapQueued = false;
+            }
+            if (!this.lobby.catPlayerId) {
+              this.remoteCatHeld = emptyInput();
+              this.remoteCatDashQueued = false;
+            }
+            this.broadcastLobbySync();
+          }
+
+          const newJoiners = list
+            .map((p) => p.id)
+            .filter((id) => id && id !== this.myId && !prevIds.has(id));
+          if (newJoiners.length > 0) {
+            this.syncPlayersToCurrentState(newJoiners);
+          }
+        }
         this.emitHud(true);
       },
       onDisplayMode: (mode) => {
@@ -111,20 +165,22 @@ export class GameEngine {
       },
       onReady: () => {
         this.isFree4Talk = true;
-        if (this.myRole === 'OWNER') {
-          this.assignRoomRoles();
-          this.broadcastLobby();
+        this.enterSharedLobbyIfReady();
+        if (this.myRole === 'OWNER' && !this.roomIsSoloPractice) {
+          this.broadcastLobbySync();
+        } else if (this.myRole === 'GUEST' && !this.roomIsSoloPractice) {
+          this.sendToOwner({ type: 'SYNC_REQUEST' }, 'TCP');
         }
         this.emitHud(true);
       },
-      onMessage: (_from, raw) => this.handleNetMessage(raw),
+      onMessage: (from, raw) => this.handleNetMessage(from, raw),
     });
 
     this.bindEvents();
     this.f4t.init();
     this.measureCanvas();
 
-    // Support ?autostart=1 for instant play / verification
+    // Support ?autostart=1 for instant standalone play / verification
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('autostart') === '1') {
@@ -137,91 +193,221 @@ export class GameEngine {
     this.loop(this.lastTime);
   }
 
-  private assignRoomRoles(): void {
-    const owner = this.roomParticipants.find((p) => p.role === 'OWNER');
-    const guest = this.roomParticipants.find((p) => p.role === 'GUEST');
-    if (owner && guest) {
-      this.mousePlayerId = owner.id;
-      this.catPlayerId = guest.id;
-    } else if (owner) {
-      this.mousePlayerId = owner.id;
-      this.catPlayerId = '';
+  private getOwnerId(): string {
+    return this.roomParticipants.find((p) => p.role === 'OWNER')?.id ?? '';
+  }
+
+  private sendToOwner(msg: NetMessage, protocol: 'TCP' | 'UDP'): void {
+    const ownerId = this.getOwnerId();
+    if (!ownerId || ownerId === this.myId) return;
+    this.f4t.send(ownerId, msg, protocol);
+  }
+
+  private isRoomActive(): boolean {
+    return this.isFree4Talk && !this.roomIsSoloPractice;
+  }
+
+  private enterSharedLobbyIfReady(): void {
+    if (!this.isRoomActive()) return;
+    if (this.sim.phase === 'title') {
+      this.sim = createSim(this.lobby.kitchenIndex, 'room', this.progress.bestScore, 'lobby');
+      this.syncBodyState('lobby');
     }
   }
 
-  private getAssignedRoomRole(): PlayerRole {
-    if (this.myId && this.catPlayerId === this.myId) return 'cat';
-    return 'mouse';
+  private getMyRoomSeat(): RoomSeat {
+    return getParticipantSeat(this.lobby, this.myId);
   }
 
-  private broadcastLobby(): void {
-    if (!this.isFree4Talk || this.myRole !== 'OWNER') return;
+  private getAssignedRoomRole(): PlayerRole {
+    return this.getMyRoomSeat() === 'cat' ? 'cat' : 'mouse';
+  }
+
+  private broadcastLobbySync(targets?: string[]): void {
+    if (!this.isRoomActive() || this.myRole !== 'OWNER') return;
     const msg: NetMessage = {
       type: 'LOBBY_SYNC',
-      kitchenIndex: this.sim.kitchenIndex,
-      catPlayerId: this.catPlayerId,
-      mousePlayerId: this.mousePlayerId,
-      phase: this.sim.phase === 'playing' ? 'playing' : 'lobby',
+      kitchenIndex: this.lobby.kitchenIndex,
+      mousePlayerId: this.lobby.mousePlayerId,
+      catPlayerId: this.lobby.catPlayerId,
+      roomPhase: this.lobby.roomPhase,
+      rev: this.lobby.rev,
     };
-    this.f4t.sendToOthers(msg, 'TCP');
+    if (targets && targets.length > 0) {
+      this.f4t.send(targets, msg, 'TCP');
+    } else {
+      this.f4t.sendToOthers(msg, 'TCP');
+    }
   }
 
-  private handleNetMessage(raw: unknown): void {
-    if (!raw || typeof raw !== 'object') return;
+  private syncPlayersToCurrentState(targets: string[]): void {
+    if (!this.isRoomActive() || this.myRole !== 'OWNER' || targets.length === 0) return;
+    if (this.lobby.roomPhase === 'playing' || this.lobby.roomPhase === 'paused') {
+      const startMsg: NetMessage = {
+        type: 'ROUND_START',
+        kitchenIndex: this.sim.kitchenIndex,
+        mousePlayerId: this.lobby.mousePlayerId,
+        catPlayerId: this.lobby.catPlayerId,
+        mouseIsAi: Boolean(this.sim.roomMouseIsAi),
+        catIsAi: Boolean(this.sim.roomCatIsAi),
+        rev: this.lobby.rev,
+      };
+      this.f4t.send(targets, startMsg, 'TCP');
+      const snap = serializeSnapshot(this.sim, ++this.snapshotSeq);
+      this.f4t.send(targets, { type: 'SNAPSHOT', snap } satisfies NetMessage, 'TCP');
+    } else {
+      this.broadcastLobbySync(targets);
+    }
+  }
+
+  private handleNetMessage(from: string, raw: unknown): void {
+    if (!this.isRoomActive() || !raw || typeof raw !== 'object') return;
     const msg = raw as NetMessage;
+    const ownerId = this.getOwnerId();
+
+    // Owner-only handlers (requests from Guests)
+    if (this.myRole === 'OWNER') {
+      if (msg.type === 'SYNC_REQUEST') {
+        this.syncPlayersToCurrentState([from]);
+        return;
+      }
+      if (msg.type === 'PICK_ROLE') {
+        const res = applyRolePick(this.lobby, from, msg.seat, this.roomParticipants);
+        if (res.changed) {
+          this.lobby = res.next;
+          this.audio.playClick();
+          this.broadcastLobbySync();
+          this.emitHud(true);
+        }
+        return;
+      }
+      if (msg.type === 'INPUT') {
+        const clean = sanitizeInput({
+          up: msg.up,
+          down: msg.down,
+          left: msg.left,
+          right: msg.right,
+          dashPressed: msg.dash,
+          trapPressed: msg.trap,
+        });
+        if (from === this.lobby.mousePlayerId) {
+          this.remoteMouseHeld = { ...clean, dashPressed: false, trapPressed: false };
+          if (clean.dashPressed) this.remoteMouseDashQueued = true;
+          if (clean.trapPressed) this.remoteMouseTrapQueued = true;
+        } else if (from === this.lobby.catPlayerId) {
+          this.remoteCatHeld = { ...clean, dashPressed: false, trapPressed: false };
+          if (clean.dashPressed) this.remoteCatDashQueued = true;
+        }
+        return;
+      }
+      return;
+    }
+
+    // Guest & Spectator handlers: ONLY trust authoritative messages from the Owner
+    if (ownerId && from !== ownerId) return;
+
     switch (msg.type) {
       case 'LOBBY_SYNC': {
-        this.catPlayerId = msg.catPlayerId;
-        this.mousePlayerId = msg.mousePlayerId;
+        if (msg.rev < this.lobby.rev) return;
+        const mapChanged = msg.kitchenIndex !== this.lobby.kitchenIndex;
+        this.lobby = {
+          kitchenIndex: msg.kitchenIndex,
+          mousePlayerId: msg.mousePlayerId,
+          catPlayerId: msg.catPlayerId,
+          roomPhase: msg.roomPhase,
+          rev: msg.rev,
+        };
+        if (msg.roomPhase === 'lobby') {
+          if (this.sim.phase !== 'lobby' || mapChanged) {
+            this.renderer.clearEffects();
+            this.audio.setMusicActive(false);
+            this.sim = createSim(msg.kitchenIndex, 'room', this.progress.bestScore, 'lobby');
+            this.clearInputs();
+            this.syncBodyState('lobby');
+          }
+        }
         this.emitHud(true);
         break;
       }
       case 'ROUND_START': {
-        this.catPlayerId = msg.catPlayerId;
-        this.mousePlayerId = msg.mousePlayerId;
-        this.startNetworkRound(msg.kitchenIndex);
+        this.lobby = {
+          kitchenIndex: msg.kitchenIndex,
+          mousePlayerId: msg.mousePlayerId,
+          catPlayerId: msg.catPlayerId,
+          roomPhase: 'playing',
+          rev: msg.rev,
+        };
+        this.startClientRound(msg.kitchenIndex, msg.mouseIsAi, msg.catIsAi);
         break;
       }
-      case 'MOVE': {
-        const target = msg.role === 'mouse' ? this.sim.mouse : this.sim.cat;
-        target.x = msg.x;
-        target.y = msg.y;
-        target.vx = msg.vx;
-        target.vy = msg.vy;
-        target.facingX = msg.fx;
-        target.facingY = msg.fy;
-        target.dashTimer = msg.dash;
-        target.boostTimer = msg.boost;
-        if (msg.dizzy > 0) {
-          target.aiState = 'dizzy';
-          target.aiTimer = msg.dizzy;
+      case 'MATCH_PHASE': {
+        if (msg.rev < this.lobby.rev) return;
+        this.lobby = { ...this.lobby, roomPhase: msg.phase, rev: msg.rev };
+        if (msg.phase === 'lobby') {
+          this.renderer.clearEffects();
+          this.audio.setMusicActive(false);
+          this.sim = createSim(this.lobby.kitchenIndex, 'room', this.progress.bestScore, 'lobby');
+          this.clearInputs();
+          this.syncBodyState('lobby');
+        } else if (msg.phase === 'paused') {
+          this.sim.phase = 'paused';
+          this.audio.setMusicActive(false);
+          this.clearInputs();
+          this.syncBodyState('paused');
+        } else if (msg.phase === 'playing') {
+          this.sim.phase = 'playing';
+          this.audio.setMusicActive(true);
+          this.syncBodyState('playing');
         }
+        this.emitHud(true);
         break;
       }
-      case 'STATE_EVENT': {
-        if (msg.kind === 'cheese' && msg.id) {
-          const ch = this.sim.cheeses.find((c) => c.id === msg.id);
-          if (ch && !ch.collected) {
-            ch.collected = true;
-            this.sim.cheesesCollected += 1;
-            this.renderer.spawnBurst(ch.x, ch.y, 10, '#FFD84D', 'crumb', 120);
-            this.audio.playCheese(this.sim.combo + 1, ch.golden);
-          }
-          if (typeof msg.score === 'number') this.sim.score = msg.score;
-        } else if (msg.kind === 'end') {
-          this.sim.winner = msg.winner ?? null;
-          this.sim.phase = msg.winner === this.getAssignedRoomRole() ? 'victory' : 'gameover';
+      case 'SNAPSHOT': {
+        if (msg.snap.seq <= this.lastSnapshotApplied) return;
+        this.lastSnapshotApplied = msg.snap.seq;
+        // If joining late without ROUND_START having arrived yet, bootstrap kitchen immediately
+        if (this.sim.mode !== 'room' || this.sim.kitchenIndex !== msg.snap.k || this.sim.phase === 'lobby' || this.sim.phase === 'title') {
+          this.startClientRound(msg.snap.k, !this.lobby.mousePlayerId, !this.lobby.catPlayerId);
+        }
+        const prevPhase = this.sim.phase;
+        applySnapshot(this.sim, msg.snap, prevPhase === 'lobby' ? 1 : 0.72);
+        if (this.sim.phase === 'paused') {
+          this.lobby.roomPhase = 'paused';
+          this.audio.setMusicActive(false);
+          this.syncBodyState('paused');
+        } else if (this.sim.phase === 'playing') {
+          this.lobby.roomPhase = 'playing';
+          this.syncBodyState('playing');
+        } else if (this.sim.phase === 'victory' || this.sim.phase === 'gameover') {
+          this.lobby.roomPhase = 'ended';
+          this.audio.setMusicActive(false);
           this.syncBodyState('gameover');
-          if (this.sim.phase === 'victory') this.audio.playVictory();
-          else this.audio.playGameOver();
-          this.emitHud(true);
         }
+        this.emitHud(false);
         break;
       }
-      case 'REMATCH': {
-        if (this.myRole === 'OWNER') {
-          this.startGame('room', this.sim.kitchenIndex);
-        }
+      case 'WORLD_EVENT': {
+        this.playWorldEventFx(msg.event, false);
+        break;
+      }
+      case 'ROUND_END': {
+        if (msg.rev < this.lobby.rev) return;
+        this.lobby = { ...this.lobby, roomPhase: 'ended', rev: msg.rev };
+        this.sim.winner = msg.winner;
+        this.sim.score = msg.score;
+        this.sim.cheesesCollected = msg.cheesesCollected;
+        this.sim.tricksCount = msg.tricksCount;
+        this.sim.slipsTriggered = msg.slipsTriggered;
+        this.sim.timeRemaining = msg.timeRemaining;
+        const mySeat = this.getMyRoomSeat();
+        const didWin = mySeat !== 'spectator' && msg.winner === mySeat;
+        this.sim.phase = mySeat === 'spectator' ? 'victory' : didWin ? 'victory' : 'gameover';
+        this.audio.setMusicActive(false);
+        this.clearInputs();
+        this.syncBodyState('gameover');
+        if (didWin || mySeat === 'spectator') this.audio.playVictory();
+        else this.audio.playGameOver();
+        this.emitHud(true);
         break;
       }
       default:
@@ -229,19 +415,147 @@ export class GameEngine {
     }
   }
 
-  private startNetworkRound(kitchenIndex: number): void {
+  private startClientRound(kitchenIndex: number, mouseIsAi: boolean, catIsAi: boolean): void {
+    this.audio.unlock();
+    this.audio.playStart();
+    this.audio.setMusicActive(true);
     this.renderer.clearEffects();
-    this.sim = createSim(kitchenIndex, 'room', this.sim.bestScore, 'playing');
-    const assigned = this.getAssignedRoomRole();
-    // Remote player drives the opposite actor via UDP MOVE updates
-    this.sim.aiDisabledForMouse = assigned === 'cat' && Boolean(this.mousePlayerId);
-    this.sim.aiDisabledForCat = assigned === 'mouse' && Boolean(this.catPlayerId);
+    this.lastSnapshotApplied = -1;
+    this.lastInputSignature = '';
+    this.roundEndHandled = false;
+    this.lastStarsEarned = 0;
+    this.lastIsNewBest = false;
+    this.lastNewBadges = [];
+    this.lastRankTitle = '';
+
+    this.sim = createSim(kitchenIndex, 'room', this.progress.bestScore, 'playing');
+    this.sim.roomMouseIsAi = mouseIsAi;
+    this.sim.roomCatIsAi = catIsAi;
+    this.sim.aiDisabledForMouse = !mouseIsAi;
+    this.sim.aiDisabledForCat = !catIsAi;
     this.clearInputs();
     this.syncBodyState('playing');
     this.emitHud(true);
   }
 
+  private startAuthoritativeRound(kitchenIndex: number): void {
+    this.audio.unlock();
+    this.audio.playStart();
+    this.audio.setMusicActive(true);
+    this.renderer.clearEffects();
+    this.lastStarsEarned = 0;
+    this.lastIsNewBest = false;
+    this.lastNewBadges = [];
+    this.lastRankTitle = '';
+    this.roundEndHandled = false;
+    this.snapshotSeq = 0;
+    this.remoteMouseHeld = emptyInput();
+    this.remoteCatHeld = emptyInput();
+    this.remoteMouseDashQueued = false;
+    this.remoteMouseTrapQueued = false;
+    this.remoteCatDashQueued = false;
+
+    const mouseIsAi = !this.lobby.mousePlayerId;
+    const catIsAi = !this.lobby.catPlayerId;
+
+    this.lobby = {
+      ...this.lobby,
+      kitchenIndex,
+      roomPhase: 'playing',
+      rev: this.lobby.rev + 1,
+    };
+
+    this.sim = createSim(kitchenIndex, 'room', this.progress.bestScore, 'playing');
+    this.sim.roomMouseIsAi = mouseIsAi;
+    this.sim.roomCatIsAi = catIsAi;
+    this.sim.aiDisabledForMouse = !mouseIsAi;
+    this.sim.aiDisabledForCat = !catIsAi;
+
+    this.f4t.sendToOthers(
+      {
+        type: 'ROUND_START',
+        kitchenIndex,
+        mousePlayerId: this.lobby.mousePlayerId,
+        catPlayerId: this.lobby.catPlayerId,
+        mouseIsAi,
+        catIsAi,
+        rev: this.lobby.rev,
+      } satisfies NetMessage,
+      'TCP',
+    );
+    const snap = serializeSnapshot(this.sim, ++this.snapshotSeq);
+    this.f4t.sendToOthers({ type: 'SNAPSHOT', snap } satisfies NetMessage, 'TCP');
+
+    this.clearInputs();
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.syncBodyState('playing');
+    this.emitHud(true);
+  }
+
+  public pickRoomSeat(seat: RoomSeat): void {
+    if (!this.isRoomActive() || !this.myId) return;
+    this.audio.unlock();
+    if (this.myRole === 'OWNER') {
+      const res = applyRolePick(this.lobby, this.myId, seat, this.roomParticipants);
+      if (res.changed) {
+        this.lobby = res.next;
+        this.audio.playClick();
+        this.broadcastLobbySync();
+        this.emitHud(true);
+      }
+    } else {
+      this.audio.playClick();
+      this.sendToOwner({ type: 'PICK_ROLE', seat }, 'TCP');
+    }
+  }
+
+  public startRoomMatch(): void {
+    if (!this.isRoomActive() || this.myRole !== 'OWNER') return;
+    if (!canOwnerStartMatch(this.lobby)) return;
+    this.startAuthoritativeRound(this.lobby.kitchenIndex);
+  }
+
+  public returnToLobby(): void {
+    if (!this.isRoomActive()) {
+      this.returnToTitle();
+      return;
+    }
+    if (this.myRole !== 'OWNER') return;
+    this.audio.playClick();
+    this.audio.setMusicActive(false);
+    this.renderer.clearEffects();
+    this.lobby = {
+      ...this.lobby,
+      roomPhase: 'lobby',
+      rev: this.lobby.rev + 1,
+    };
+    this.sim = createSim(this.lobby.kitchenIndex, 'room', this.progress.bestScore, 'lobby');
+    this.clearInputs();
+    this.syncBodyState('lobby');
+    this.f4t.sendToOthers(
+      { type: 'MATCH_PHASE', phase: 'lobby', rev: this.lobby.rev } satisfies NetMessage,
+      'TCP',
+    );
+    this.broadcastLobbySync();
+    this.emitHud(true);
+  }
+
+  public enterSoloPractice(): void {
+    this.audio.unlock();
+    this.audio.playClick();
+    this.audio.setMusicActive(false);
+    this.roomIsSoloPractice = true;
+    this.renderer.clearEffects();
+    this.sim = createSim(0, 'mouse', this.progress.bestScore, 'title');
+    this.clearInputs();
+    this.syncBodyState('title');
+    this.emitHud(true);
+  }
+
   public setMode(mode: PlayMode): void {
+    if (this.isRoomActive()) return;
     if (this.sim.phase === 'title') {
       this.audio.unlock();
       this.audio.playClick();
@@ -251,6 +565,21 @@ export class GameEngine {
   }
 
   public selectKitchen(index: number): void {
+    if (this.isRoomActive()) {
+      if (this.myRole !== 'OWNER') return;
+      const res = applyKitchenSelection(this.lobby, index, true);
+      if (res.changed) {
+        this.lobby = res.next;
+        this.audio.unlock();
+        this.audio.playClick();
+        this.renderer.clearEffects();
+        this.sim = createSim(this.lobby.kitchenIndex, 'room', this.progress.bestScore, 'lobby');
+        this.broadcastLobbySync();
+        this.emitHud(true);
+      }
+      return;
+    }
+
     if (this.sim.phase === 'title') {
       this.audio.unlock();
       this.audio.playClick();
@@ -261,37 +590,15 @@ export class GameEngine {
   }
 
   public startGame(mode?: PlayMode, kitchenIndex?: number, carryScore = false): void {
+    if (this.isRoomActive()) {
+      this.startRoomMatch();
+      return;
+    }
     this.audio.unlock();
     this.audio.playStart();
     this.audio.setMusicActive(true);
     const chosenMode = mode ?? this.sim.mode;
     const nextKitchen = kitchenIndex ?? this.sim.kitchenIndex;
-
-    if (chosenMode === 'room' && this.isFree4Talk && this.roomParticipants.length >= 2) {
-      if (this.myRole === 'OWNER') {
-        // Swap roles on rematch so everyone gets a turn as Mouse and Cat!
-        const owner = this.roomParticipants.find((p) => p.role === 'OWNER');
-        const guest = this.roomParticipants.find((p) => p.role === 'GUEST');
-        if (owner && guest) {
-          const prevMouse = this.mousePlayerId;
-          this.mousePlayerId = prevMouse === owner.id ? guest.id : owner.id;
-          this.catPlayerId = this.mousePlayerId === owner.id ? guest.id : owner.id;
-        }
-        this.f4t.sendToOthers(
-          {
-            type: 'ROUND_START',
-            kitchenIndex: nextKitchen,
-            catPlayerId: this.catPlayerId,
-            mousePlayerId: this.mousePlayerId,
-          } satisfies NetMessage,
-          'TCP',
-        );
-        this.startNetworkRound(nextKitchen);
-        return;
-      }
-      this.f4t.sendToOthers({ type: 'REMATCH' } satisfies NetMessage, 'TCP');
-      return;
-    }
 
     this.renderer.clearEffects();
     this.lastStarsEarned = 0;
@@ -320,26 +627,51 @@ export class GameEngine {
   }
 
   public restartRound(): void {
+    if (this.isRoomActive()) {
+      if (this.myRole === 'OWNER') {
+        this.startAuthoritativeRound(this.lobby.kitchenIndex);
+      }
+      return;
+    }
     this.startGame(this.sim.mode, this.sim.kitchenIndex, false);
   }
 
   public togglePause(): void {
+    if (this.isRoomActive() && this.myRole !== 'OWNER') return;
     this.audio.playClick();
     if (this.sim.phase === 'playing') {
       this.sim.phase = 'paused';
       this.audio.setMusicActive(false);
       this.clearInputs();
       this.syncBodyState('paused');
+      if (this.isRoomActive() && this.myRole === 'OWNER') {
+        this.lobby = { ...this.lobby, roomPhase: 'paused', rev: this.lobby.rev + 1 };
+        this.f4t.sendToOthers(
+          { type: 'MATCH_PHASE', phase: 'paused', rev: this.lobby.rev } satisfies NetMessage,
+          'TCP',
+        );
+      }
       this.emitHud(true);
     } else if (this.sim.phase === 'paused') {
       this.sim.phase = 'playing';
       this.audio.setMusicActive(true);
       this.syncBodyState('playing');
+      if (this.isRoomActive() && this.myRole === 'OWNER') {
+        this.lobby = { ...this.lobby, roomPhase: 'playing', rev: this.lobby.rev + 1 };
+        this.f4t.sendToOthers(
+          { type: 'MATCH_PHASE', phase: 'playing', rev: this.lobby.rev } satisfies NetMessage,
+          'TCP',
+        );
+      }
       this.emitHud(true);
     }
   }
 
   public returnToTitle(): void {
+    if (this.isRoomActive()) {
+      this.returnToLobby();
+      return;
+    }
     this.audio.playClick();
     this.audio.setMusicActive(false);
     this.renderer.clearEffects();
@@ -355,16 +687,19 @@ export class GameEngine {
   }
 
   public triggerDash(): void {
+    if (this.isRoomActive() && this.getMyRoomSeat() === 'spectator') return;
     this.audio.unlock();
     this.queuedDashP1 = true;
   }
 
   public triggerTrap(): void {
+    if (this.isRoomActive() && this.getMyRoomSeat() !== 'mouse') return;
     this.audio.unlock();
     this.queuedTrapP1 = true;
   }
 
   public setTouchVector(x: number, y: number): void {
+    if (this.isRoomActive() && this.getMyRoomSeat() === 'spectator') return;
     this.touchMove.x = x;
     this.touchMove.y = y;
   }
@@ -384,6 +719,8 @@ export class GameEngine {
     if (typeof document === 'undefined') return;
     if (phase === 'victory' || phase === 'gameover') {
       document.body.dataset.state = 'gameover';
+    } else if (phase === 'lobby') {
+      document.body.dataset.state = 'title';
     } else {
       document.body.dataset.state = phase;
     }
@@ -408,22 +745,28 @@ export class GameEngine {
       return;
     }
 
-    if (this.sim.phase === 'title' && (code === 'Enter' || code === 'Space')) {
+    if (this.sim.phase === 'title' && !this.isRoomActive() && (code === 'Enter' || code === 'Space')) {
       this.startGame();
       return;
     }
 
     if (code === 'KeyP' || code === 'Escape') {
       if (this.sim.phase === 'playing' || this.sim.phase === 'paused') {
-        this.togglePause();
+        if (!this.isRoomActive() || this.myRole === 'OWNER') {
+          this.togglePause();
+        }
       }
       return;
     }
 
     if (code === 'KeyR' && (this.sim.phase === 'playing' || this.sim.phase === 'paused')) {
-      this.restartRound();
+      if (!this.isRoomActive() || this.myRole === 'OWNER') {
+        this.restartRound();
+      }
       return;
     }
+
+    if (this.isRoomActive() && this.getMyRoomSeat() === 'spectator') return;
 
     this.audio.unlock();
     this.keysHeld.add(code);
@@ -449,6 +792,7 @@ export class GameEngine {
 
   private onCanvasPointerDown = (e: PointerEvent): void => {
     if (this.sim.phase !== 'playing') return;
+    if (this.isRoomActive() && this.getMyRoomSeat() === 'spectator') return;
     this.audio.unlock();
     this.touchTarget.active = true;
     this.touchTarget.pointerId = e.pointerId;
@@ -504,10 +848,7 @@ export class GameEngine {
     this.renderer.render(this.ctx, this.width, this.height, this.sim);
   }
 
-  private buildInputs(): { mouseInput: InputState; catInput: InputState } {
-    const mouseInput = emptyInput();
-    const catInput = emptyInput();
-
+  private computeLocalDirectionalInput(): { up: boolean; down: boolean; left: boolean; right: boolean } {
     const w = this.keysHeld.has('KeyW');
     const s = this.keysHeld.has('KeyS');
     const a = this.keysHeld.has('KeyA');
@@ -522,7 +863,6 @@ export class GameEngine {
     const touchLeft = this.touchMove.x < -0.25;
     const touchRight = this.touchMove.x > 0.25;
 
-    // Direct touch/drag-anywhere on the screen: smoothly steer toward finger!
     let directX = 0;
     let directY = 0;
     if (this.touchTarget.active && this.sim.phase === 'playing') {
@@ -537,7 +877,11 @@ export class GameEngine {
       const offsetY = padTop + (availH - this.sim.kitchen.height * scale) * 0.5;
       const wx = (this.touchTarget.clientX - rect.left - offsetX) / scale;
       const wy = (this.touchTarget.clientY - rect.top - offsetY) / scale;
-      const role = this.sim.mode === 'cat' || (this.sim.mode === 'room' && this.getAssignedRoomRole() === 'cat') ? 'cat' : 'mouse';
+      const role = this.isRoomActive()
+        ? this.getAssignedRoomRole()
+        : this.sim.mode === 'cat'
+          ? 'cat'
+          : 'mouse';
       const actor = role === 'cat' ? this.sim.cat : this.sim.mouse;
       const dx = wx - actor.x;
       const dy = wy - actor.y;
@@ -552,6 +896,70 @@ export class GameEngine {
     const dLeft = dirLen > 0 && directX / dirLen < -0.25;
     const dRight = dirLen > 0 && directX / dirLen > 0.25;
 
+    return {
+      up: w || up || touchUp || dUp,
+      down: s || dn || touchDown || dDown,
+      left: a || lt || touchLeft || dLeft,
+      right: d || rt || touchRight || dRight,
+    };
+  }
+
+  private buildInputs(): { mouseInput: InputState; catInput: InputState } {
+    const mouseInput = emptyInput();
+    const catInput = emptyInput();
+
+    if (this.isRoomActive() && this.sim.mode === 'room' && this.myRole === 'OWNER') {
+      const localDir = this.computeLocalDirectionalInput();
+      const mySeat = this.getMyRoomSeat();
+
+      if (mySeat === 'mouse') {
+        mouseInput.up = localDir.up;
+        mouseInput.down = localDir.down;
+        mouseInput.left = localDir.left;
+        mouseInput.right = localDir.right;
+        mouseInput.dashPressed = this.queuedDashP1;
+        mouseInput.trapPressed = this.queuedTrapP1;
+      } else if (this.lobby.mousePlayerId) {
+        mouseInput.up = this.remoteMouseHeld.up;
+        mouseInput.down = this.remoteMouseHeld.down;
+        mouseInput.left = this.remoteMouseHeld.left;
+        mouseInput.right = this.remoteMouseHeld.right;
+        mouseInput.dashPressed = this.remoteMouseDashQueued;
+        mouseInput.trapPressed = this.remoteMouseTrapQueued;
+      }
+
+      if (mySeat === 'cat') {
+        catInput.up = localDir.up;
+        catInput.down = localDir.down;
+        catInput.left = localDir.left;
+        catInput.right = localDir.right;
+        catInput.dashPressed = this.queuedDashP1 || this.queuedDashP2;
+      } else if (this.lobby.catPlayerId) {
+        catInput.up = this.remoteCatHeld.up;
+        catInput.down = this.remoteCatHeld.down;
+        catInput.left = this.remoteCatHeld.left;
+        catInput.right = this.remoteCatHeld.right;
+        catInput.dashPressed = this.remoteCatDashQueued;
+      }
+
+      this.queuedDashP1 = false;
+      this.queuedTrapP1 = false;
+      this.queuedDashP2 = false;
+      this.remoteMouseDashQueued = false;
+      this.remoteMouseTrapQueued = false;
+      this.remoteCatDashQueued = false;
+      return { mouseInput, catInput };
+    }
+
+    const w = this.keysHeld.has('KeyW');
+    const s = this.keysHeld.has('KeyS');
+    const a = this.keysHeld.has('KeyA');
+    const d = this.keysHeld.has('KeyD');
+    const up = this.keysHeld.has('ArrowUp');
+    const dn = this.keysHeld.has('ArrowDown');
+    const lt = this.keysHeld.has('ArrowLeft');
+    const rt = this.keysHeld.has('ArrowRight');
+
     if (this.sim.mode === 'local2p') {
       mouseInput.up = w;
       mouseInput.down = s;
@@ -565,17 +973,19 @@ export class GameEngine {
       catInput.left = lt;
       catInput.right = rt;
       catInput.dashPressed = this.queuedDashP2;
-    } else if (this.sim.mode === 'cat' || (this.sim.mode === 'room' && this.getAssignedRoomRole() === 'cat')) {
-      catInput.up = w || up || touchUp || dUp;
-      catInput.down = s || dn || touchDown || dDown;
-      catInput.left = a || lt || touchLeft || dLeft;
-      catInput.right = d || rt || touchRight || dRight;
+    } else if (this.sim.mode === 'cat') {
+      const localDir = this.computeLocalDirectionalInput();
+      catInput.up = localDir.up;
+      catInput.down = localDir.down;
+      catInput.left = localDir.left;
+      catInput.right = localDir.right;
       catInput.dashPressed = this.queuedDashP1 || this.queuedDashP2;
     } else {
-      mouseInput.up = w || up || touchUp || dUp;
-      mouseInput.down = s || dn || touchDown || dDown;
-      mouseInput.left = a || lt || touchLeft || dLeft;
-      mouseInput.right = d || rt || touchRight || dRight;
+      const localDir = this.computeLocalDirectionalInput();
+      mouseInput.up = localDir.up;
+      mouseInput.down = localDir.down;
+      mouseInput.left = localDir.left;
+      mouseInput.right = localDir.right;
       mouseInput.dashPressed = this.queuedDashP1;
       mouseInput.trapPressed = this.queuedTrapP1;
     }
@@ -586,179 +996,170 @@ export class GameEngine {
     return { mouseInput, catInput };
   }
 
+  private playWorldEventFx(ev: WorldEvent, isDemo: boolean): void {
+    switch (ev.type) {
+      case 'cheese':
+        this.renderer.spawnBurst(ev.x, ev.y, 10, '#F5B727', 'crumb', 120);
+        if (!isDemo) {
+          this.audio.playCheese(this.sim.combo, false);
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE066');
+        }
+        break;
+      case 'goldenCheese':
+        this.renderer.spawnBurst(ev.x, ev.y, 18, '#FFE047', 'star', 165);
+        if (!isDemo) {
+          this.audio.playCheese(this.sim.combo, true);
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFF3A3');
+        }
+        break;
+      case 'chili':
+        this.renderer.spawnBurst(ev.x, ev.y, 14, '#E23E28', 'circle', 150);
+        if (!isDemo) {
+          this.audio.playChili();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
+        }
+        break;
+      case 'panPickup':
+        this.renderer.spawnBurst(ev.x, ev.y, 16, '#FFD84D', 'star', 165);
+        if (!isDemo) {
+          this.audio.playPanPickup();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        }
+        break;
+      case 'panBonk':
+        this.renderer.spawnBurst(ev.x, ev.y, 26, '#FFE047', 'star', 220);
+        this.renderer.spawnBurst(ev.x, ev.y, 12, '#FFFFFF', 'circle', 150);
+        this.renderer.spawnFightCloud(ev.x, ev.y, 'CLANG!');
+        if (!isDemo) {
+          this.audio.playPanBonk();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        }
+        break;
+      case 'spikeWake':
+        this.renderer.spawnBurst(ev.x, ev.y, 12, '#E23E28', 'circle', 130);
+        if (!isDemo) {
+          this.audio.playSpikeWake();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF6B57');
+        }
+        break;
+      case 'spikeChomp':
+        this.renderer.spawnBurst(ev.x, ev.y, 28, '#FFE047', 'star', 230);
+        this.renderer.spawnFightCloud(ev.x, ev.y, 'POW!');
+        if (!isDemo) {
+          this.audio.playSpikeChomp();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        }
+        break;
+      case 'trapSnap':
+        this.renderer.spawnBurst(ev.x, ev.y, 16, '#FF7B54', 'star', 165);
+        if (!isDemo) {
+          this.audio.playTrapSnap();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
+        }
+        break;
+      case 'trapTom':
+        this.renderer.spawnBurst(ev.x, ev.y, 20, '#FFE047', 'star', 190);
+        this.renderer.spawnFightCloud(ev.x, ev.y, 'OWWW!');
+        if (!isDemo) {
+          this.audio.playTrapTom();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        }
+        break;
+      case 'bananaPickup':
+        this.renderer.spawnBurst(ev.x, ev.y, 8, '#F7CE36', 'circle', 100);
+        if (!isDemo) {
+          this.audio.playBananaPickup();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE066');
+        }
+        break;
+      case 'bananaDrop':
+        this.renderer.spawnBurst(ev.x, ev.y, 6, '#F7CE36', 'circle', 75);
+        if (!isDemo) {
+          this.audio.playBananaDrop();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#F7CE36');
+        }
+        break;
+      case 'slip':
+        this.renderer.spawnBurst(ev.x, ev.y, 20, '#FFE047', 'star', 175);
+        if (!isDemo) {
+          this.audio.playSlip();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        }
+        break;
+      case 'warp':
+        this.renderer.spawnBurst(ev.x, ev.y, 12, '#FAF3E0', 'star', 120);
+        if (!isDemo) {
+          this.audio.playWarp();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#B8E3FF');
+        }
+        break;
+      case 'dash':
+        this.renderer.spawnBurst(ev.x, ev.y, 6, '#FFF2CC', 'circle', 85);
+        if (!isDemo) this.audio.playDash();
+        break;
+      case 'telegraph':
+        if (!isDemo) this.audio.playTelegraph();
+        break;
+      case 'lunge':
+        this.renderer.spawnBurst(ev.x, ev.y, 9, '#C7D8E8', 'circle', 110);
+        if (!isDemo) this.audio.playLunge();
+        break;
+      case 'hit':
+        this.renderer.spawnBurst(ev.x, ev.y, 22, '#FF7B54', 'star', 190);
+        if (!isDemo) {
+          this.audio.playHit();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
+        }
+        break;
+      case 'fever':
+        this.renderer.spawnBurst(ev.x, ev.y, 24, '#FFD84D', 'star', 200);
+        if (!isDemo) {
+          this.audio.playFever();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        }
+        break;
+      case 'newBest':
+        this.renderer.spawnBurst(ev.x, ev.y, 18, '#FFE047', 'star', 160);
+        if (!isDemo) {
+          this.audio.playNewBest();
+          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFF3A3');
+        }
+        break;
+      case 'caught':
+        this.renderer.spawnBurst(ev.x, ev.y, 28, '#FFE047', 'star', 210);
+        this.audio.playVictory();
+        this.renderer.spawnPopup(ev.x, ev.y, ev.text || 'GOTCHA!', '#FFE047');
+        break;
+      case 'victory':
+        this.renderer.spawnBurst(ev.x, ev.y, 32, '#FFD84D', 'star', 220);
+        this.audio.playVictory();
+        if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
+        break;
+      case 'gameover':
+        this.renderer.spawnBurst(ev.x, ev.y, 22, '#E25D3A', 'circle', 160);
+        this.audio.playGameOver();
+        if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
+        break;
+    }
+  }
+
   private drainEvents(): void {
     const events = this.sim.events;
     if (events.length === 0) return;
 
-    const isDemo = this.sim.phase === 'title';
+    const isDemo = this.sim.phase === 'title' || this.sim.phase === 'lobby';
+    const isAuthoritativeOwner = this.isRoomActive() && this.sim.mode === 'room' && this.myRole === 'OWNER';
 
     for (const ev of events) {
-      switch (ev.type) {
-        case 'cheese':
-          this.renderer.spawnBurst(ev.x, ev.y, 10, '#F5B727', 'crumb', 120);
-          if (!isDemo) {
-            this.audio.playCheese(this.sim.combo, false);
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE066');
-            if (this.sim.mode === 'room' && this.isFree4Talk) {
-              const picked = this.sim.cheeses.find((c) => c.collected && Math.hypot(c.x - ev.x, c.y - ev.y) < 4);
-              if (picked) {
-                this.f4t.sendToOthers(
-                  { type: 'STATE_EVENT', kind: 'cheese', id: picked.id, score: this.sim.score } satisfies NetMessage,
-                  'TCP',
-                );
-              }
-            }
-          }
-          break;
-        case 'goldenCheese':
-          this.renderer.spawnBurst(ev.x, ev.y, 18, '#FFE047', 'star', 165);
-          if (!isDemo) {
-            this.audio.playCheese(this.sim.combo, true);
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFF3A3');
-            if (this.sim.mode === 'room' && this.isFree4Talk) {
-              const picked = this.sim.cheeses.find((c) => c.collected && Math.hypot(c.x - ev.x, c.y - ev.y) < 4);
-              if (picked) {
-                this.f4t.sendToOthers(
-                  { type: 'STATE_EVENT', kind: 'cheese', id: picked.id, score: this.sim.score } satisfies NetMessage,
-                  'TCP',
-                );
-              }
-            }
-          }
-          break;
-        case 'chili':
-          this.renderer.spawnBurst(ev.x, ev.y, 14, '#E23E28', 'circle', 150);
-          if (!isDemo) {
-            this.audio.playChili();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
-          }
-          break;
-        case 'panPickup':
-          this.renderer.spawnBurst(ev.x, ev.y, 16, '#FFD84D', 'star', 165);
-          if (!isDemo) {
-            this.audio.playPanPickup();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          }
-          break;
-        case 'panBonk':
-          this.renderer.spawnBurst(ev.x, ev.y, 26, '#FFE047', 'star', 220);
-          this.renderer.spawnBurst(ev.x, ev.y, 12, '#FFFFFF', 'circle', 150);
-          this.renderer.spawnFightCloud(ev.x, ev.y, 'CLANG!');
-          if (!isDemo) {
-            this.audio.playPanBonk();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          }
-          break;
-        case 'spikeWake':
-          this.renderer.spawnBurst(ev.x, ev.y, 12, '#E23E28', 'circle', 130);
-          if (!isDemo) {
-            this.audio.playSpikeWake();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF6B57');
-          }
-          break;
-        case 'spikeChomp':
-          this.renderer.spawnBurst(ev.x, ev.y, 28, '#FFE047', 'star', 230);
-          this.renderer.spawnFightCloud(ev.x, ev.y, 'POW!');
-          if (!isDemo) {
-            this.audio.playSpikeChomp();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          }
-          break;
-        case 'trapSnap':
-          this.renderer.spawnBurst(ev.x, ev.y, 16, '#FF7B54', 'star', 165);
-          if (!isDemo) {
-            this.audio.playTrapSnap();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
-          }
-          break;
-        case 'trapTom':
-          this.renderer.spawnBurst(ev.x, ev.y, 20, '#FFE047', 'star', 190);
-          this.renderer.spawnFightCloud(ev.x, ev.y, 'OWWW!');
-          if (!isDemo) {
-            this.audio.playTrapTom();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          }
-          break;
-        case 'bananaPickup':
-          this.renderer.spawnBurst(ev.x, ev.y, 8, '#F7CE36', 'circle', 100);
-          if (!isDemo) {
-            this.audio.playBananaPickup();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE066');
-          }
-          break;
-        case 'bananaDrop':
-          this.renderer.spawnBurst(ev.x, ev.y, 6, '#F7CE36', 'circle', 75);
-          if (!isDemo) {
-            this.audio.playBananaDrop();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#F7CE36');
-          }
-          break;
-        case 'slip':
-          this.renderer.spawnBurst(ev.x, ev.y, 20, '#FFE047', 'star', 175);
-          if (!isDemo) {
-            this.audio.playSlip();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          }
-          break;
-        case 'warp':
-          this.renderer.spawnBurst(ev.x, ev.y, 12, '#FAF3E0', 'star', 120);
-          if (!isDemo) {
-            this.audio.playWarp();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#B8E3FF');
-          }
-          break;
-        case 'dash':
-          this.renderer.spawnBurst(ev.x, ev.y, 6, '#FFF2CC', 'circle', 85);
-          if (!isDemo) this.audio.playDash();
-          break;
-        case 'telegraph':
-          if (!isDemo) this.audio.playTelegraph();
-          break;
-        case 'lunge':
-          this.renderer.spawnBurst(ev.x, ev.y, 9, '#C7D8E8', 'circle', 110);
-          if (!isDemo) this.audio.playLunge();
-          break;
-        case 'hit':
-          this.renderer.spawnBurst(ev.x, ev.y, 22, '#FF7B54', 'star', 190);
-          if (!isDemo) {
-            this.audio.playHit();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
-          }
-          break;
-        case 'fever':
-          this.renderer.spawnBurst(ev.x, ev.y, 24, '#FFD84D', 'star', 200);
-          if (!isDemo) {
-            this.audio.playFever();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          }
-          break;
-        case 'newBest':
-          this.renderer.spawnBurst(ev.x, ev.y, 18, '#FFE047', 'star', 160);
-          if (!isDemo) {
-            this.audio.playNewBest();
-            if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFF3A3');
-          }
-          break;
-        case 'caught':
-          this.renderer.spawnBurst(ev.x, ev.y, 28, '#FFE047', 'star', 210);
-          this.audio.playVictory();
-          this.renderer.spawnPopup(ev.x, ev.y, ev.text || 'GOTCHA!', '#FFE047');
-          break;
-        case 'victory':
-          this.renderer.spawnBurst(ev.x, ev.y, 32, '#FFD84D', 'star', 220);
-          this.audio.playVictory();
-          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FFE047');
-          break;
-        case 'gameover':
-          this.renderer.spawnBurst(ev.x, ev.y, 22, '#E25D3A', 'circle', 160);
-          this.audio.playGameOver();
-          if (ev.text) this.renderer.spawnPopup(ev.x, ev.y, ev.text, '#FF8F7D');
-          break;
+      this.playWorldEventFx(ev, isDemo);
+      if (isAuthoritativeOwner && !isDemo) {
+        this.f4t.sendToOthers({ type: 'WORLD_EVENT', event: ev } satisfies NetMessage, 'TCP');
       }
     }
 
-    if (this.sim.phase === 'victory' || this.sim.phase === 'gameover') {
-      if (!isDemo) {
+    if ((this.sim.phase === 'victory' || this.sim.phase === 'gameover') && !this.roundEndHandled) {
+      this.roundEndHandled = true;
+      if (!isDemo && !this.isRoomActive()) {
         const res = applyRoundProgress(this.progress, this.sim);
         this.progress = res.nextProgress;
         this.lastStarsEarned = res.starsEarned;
@@ -770,9 +1171,26 @@ export class GameEngine {
       }
       this.audio.setMusicActive(false);
       this.syncBodyState(this.sim.phase);
-      if (this.sim.mode === 'room' && this.isFree4Talk) {
+
+      if (isAuthoritativeOwner) {
+        this.lobby = {
+          ...this.lobby,
+          roomPhase: 'ended',
+          rev: this.lobby.rev + 1,
+        };
+        const snap = serializeSnapshot(this.sim, ++this.snapshotSeq);
+        this.f4t.sendToOthers({ type: 'SNAPSHOT', snap } satisfies NetMessage, 'TCP');
         this.f4t.sendToOthers(
-          { type: 'STATE_EVENT', kind: 'end', winner: this.sim.winner } satisfies NetMessage,
+          {
+            type: 'ROUND_END',
+            winner: this.sim.winner,
+            score: Math.round(this.sim.score),
+            cheesesCollected: this.sim.cheesesCollected,
+            tricksCount: this.sim.tricksCount,
+            slipsTriggered: this.sim.slipsTriggered,
+            timeRemaining: this.sim.timeRemaining,
+            rev: this.lobby.rev,
+          } satisfies NetMessage,
           'TCP',
         );
       }
@@ -787,11 +1205,19 @@ export class GameEngine {
     if (!force && this.hudThrottle < 0.08) return;
     this.hudThrottle = 0;
 
+    const mySeat = this.getMyRoomSeat();
+    const opponentId =
+      mySeat === 'mouse'
+        ? this.lobby.catPlayerId || null
+        : mySeat === 'cat'
+          ? this.lobby.mousePlayerId || null
+          : null;
+
     this.onHudUpdate({
       phase: s.phase,
       mode: s.mode,
-      kitchenIndex: s.kitchenIndex,
-      kitchenName: s.kitchen.name,
+      kitchenIndex: this.isRoomActive() ? this.lobby.kitchenIndex : s.kitchenIndex,
+      kitchenName: KITCHENS[this.isRoomActive() ? this.lobby.kitchenIndex : s.kitchenIndex]?.name ?? s.kitchen.name,
       kitchenCount: KITCHENS.length,
       score: Math.round(s.score),
       bestScore: Math.round(s.bestScore),
@@ -828,36 +1254,64 @@ export class GameEngine {
       myId: this.myId,
       myRole: this.myRole,
       roomParticipants: this.roomParticipants,
+      roomMousePlayerId: this.lobby.mousePlayerId,
+      roomCatPlayerId: this.lobby.catPlayerId,
+      roomSeat: mySeat,
+      roomPhase: this.lobby.roomPhase,
+      roomSpectatorCount: getSpectatorCount(this.lobby, this.roomParticipants),
+      roomIsSoloPractice: this.roomIsSoloPractice,
       assignedRole: this.getAssignedRoomRole(),
-      roomOpponentId:
-        this.roomParticipants.find((p) => p.id !== this.myId)?.id ?? null,
-      roomWaitingForOpponent: this.isFree4Talk && this.roomParticipants.length < 2,
+      roomOpponentId: opponentId,
+      roomWaitingForOpponent: this.isRoomActive() && (!this.lobby.mousePlayerId || !this.lobby.catPlayerId),
       displayMode: this.displayMode,
     });
   }
 
   private sendNetworkTick(dt: number): void {
-    if (this.sim.mode !== 'room' || !this.isFree4Talk || this.sim.phase !== 'playing') return;
-    this.netSendTimer += dt;
-    if (this.netSendTimer < 0.075) return; // ~13Hz compact UDP stream
-    this.netSendTimer = 0;
+    if (!this.isRoomActive() || this.sim.mode !== 'room' || this.sim.phase !== 'playing') return;
 
-    const myRole = this.getAssignedRoomRole();
-    const actor = myRole === 'mouse' ? this.sim.mouse : this.sim.cat;
-    const msg: NetMessage = {
-      type: 'MOVE',
-      role: myRole,
-      x: Math.round(actor.x * 10) / 10,
-      y: Math.round(actor.y * 10) / 10,
-      vx: Math.round(actor.vx),
-      vy: Math.round(actor.vy),
-      fx: Math.round(actor.facingX * 100) / 100,
-      fy: Math.round(actor.facingY * 100) / 100,
-      dash: Math.round(actor.dashTimer * 100) / 100,
-      boost: Math.round(actor.boostTimer * 100) / 100,
-      dizzy: actor.aiState === 'dizzy' ? Math.round(actor.aiTimer * 100) / 100 : 0,
-    };
-    this.f4t.sendToOthers(msg, 'UDP');
+    // Owner broadcasts authoritative snapshots (~15Hz UDP)
+    if (this.myRole === 'OWNER') {
+      this.netSendTimer += dt;
+      if (this.netSendTimer < 0.066) return;
+      this.netSendTimer = 0;
+      const snap = serializeSnapshot(this.sim, ++this.snapshotSeq);
+      this.f4t.sendToOthers({ type: 'SNAPSHOT', snap } satisfies NetMessage, 'UDP');
+      return;
+    }
+
+    // Active Guest (Jerry or Tom) sends crisp input updates to the Owner
+    const mySeat = this.getMyRoomSeat();
+    if (mySeat !== 'mouse' && mySeat !== 'cat') return;
+
+    const dir = this.computeLocalDirectionalInput();
+    const dash = this.queuedDashP1 || (mySeat === 'cat' && this.queuedDashP2);
+    const trap = mySeat === 'mouse' && this.queuedTrapP1;
+    this.queuedDashP1 = false;
+    this.queuedTrapP1 = false;
+    this.queuedDashP2 = false;
+
+    const sig = `${dir.up ? 1 : 0}${dir.down ? 1 : 0}${dir.left ? 1 : 0}${dir.right ? 1 : 0}`;
+    const changedOrAction = sig !== this.lastInputSignature || dash || trap;
+    this.netSendTimer += dt;
+
+    if (changedOrAction || this.netSendTimer >= 0.075) {
+      this.lastInputSignature = sig;
+      this.netSendTimer = 0;
+      this.sendToOwner(
+        {
+          type: 'INPUT',
+          seq: ++this.inputSeq,
+          up: dir.up,
+          down: dir.down,
+          left: dir.left,
+          right: dir.right,
+          dash,
+          trap,
+        },
+        dash || trap ? 'TCP' : 'UDP',
+      );
+    }
   }
 
   private loop = (now: number): void => {
@@ -865,8 +1319,21 @@ export class GameEngine {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
-    const { mouseInput, catInput } = this.buildInputs();
-    stepSimulation(this.sim, dt, mouseInput, catInput);
+    const isRemoteClient =
+      this.isRoomActive() && this.sim.mode === 'room' && this.myRole !== 'OWNER' && this.sim.phase === 'playing';
+
+    if (isRemoteClient) {
+      // Pure view mode driven by Owner's authoritative SNAPSHOT + WORLD_EVENT stream
+      for (const ch of this.sim.cheeses) ch.bobPhase += dt * 3.4;
+      for (const pu of this.sim.powerUps) pu.bobPhase += dt * 3.2;
+      this.sendNetworkTick(dt);
+    } else {
+      const { mouseInput, catInput } = this.buildInputs();
+      stepSimulation(this.sim, dt, mouseInput, catInput);
+      this.drainEvents();
+      this.sendNetworkTick(dt);
+    }
+
     if (this.sim.phase === 'playing') {
       const whole = Math.ceil(this.sim.timeRemaining);
       if (whole !== this.lastWholeSecond && whole > 0 && whole <= 10) {
@@ -874,10 +1341,11 @@ export class GameEngine {
       }
       this.lastWholeSecond = whole;
     }
-    this.drainEvents();
+
     this.renderer.stepEffects(dt);
+    const canTouchSteer = !this.isRoomActive() || this.getMyRoomSeat() !== 'spectator';
     let touchHint: { x: number; y: number } | null = null;
-    if (this.touchTarget.active && this.sim.phase === 'playing') {
+    if (this.touchTarget.active && this.sim.phase === 'playing' && canTouchSteer) {
       const rect = this.canvas.getBoundingClientRect();
       touchHint = {
         x: this.touchTarget.clientX - rect.left,
@@ -885,7 +1353,6 @@ export class GameEngine {
       };
     }
     this.renderer.render(this.ctx, this.width, this.height, this.sim, touchHint);
-    this.sendNetworkTick(dt);
 
     this.hudThrottle += dt;
     this.emitHud(false);
@@ -899,7 +1366,7 @@ export class GameEngine {
       fontSize: '13px',
       fontWeight: 'bold',
       color: '#2A211B',
-      width: type === 'avatar' ? '28px' : '110px',
+      width: type === 'avatar' ? '28px' : '118px',
       height: type === 'avatar' ? '28px' : '20px',
       overflow: 'hidden',
       textOverflow: 'ellipsis',

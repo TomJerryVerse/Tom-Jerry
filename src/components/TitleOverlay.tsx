@@ -25,7 +25,7 @@ export function TitleOverlay({
   onOpenPublishGuide,
   getProfileUrl,
 }: TitleOverlayProps) {
-  const isRoom = hud.isFree4Talk;
+  const isRoom = hud.isFree4Talk && !hud.roomIsSoloPractice;
   const activeMode = hud.mode;
 
   return (

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BadgesModal } from './components/BadgesModal';
 import { GameHud } from './components/GameHud';
 import { PublishGuideModal } from './components/PublishGuideModal';
+import { RoomLobby } from './components/RoomLobby';
 import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
@@ -49,6 +50,12 @@ const INITIAL_HUD: HudSnapshot = {
   myId: '',
   myRole: '',
   roomParticipants: [],
+  roomMousePlayerId: '',
+  roomCatPlayerId: '',
+  roomSeat: 'spectator',
+  roomPhase: 'lobby',
+  roomSpectatorCount: 0,
+  roomIsSoloPractice: false,
   assignedRole: 'mouse',
   roomOpponentId: null,
   roomWaitingForOpponent: false,
@@ -86,6 +93,10 @@ export default function App() {
     return engineRef.current?.getFree4TalkProfileUrl(type, id) ?? '';
   }, []);
 
+  const isRoomActive = hud.isFree4Talk && !hud.roomIsSoloPractice;
+  const showTouchJoystick =
+    hud.phase === 'playing' && (!isRoomActive || hud.roomSeat !== 'spectator');
+
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#E1CFA8]">
       <canvas
@@ -107,7 +118,19 @@ export default function App() {
         />
       )}
 
-      {hud.phase !== 'title' && (
+      {hud.phase === 'lobby' && (
+        <RoomLobby
+          hud={hud}
+          onPickSeat={(seat) => engineRef.current?.pickRoomSeat(seat)}
+          onSelectKitchen={(idx) => engineRef.current?.selectKitchen(idx)}
+          onStartMatch={() => engineRef.current?.startRoomMatch()}
+          onToggleMute={() => engineRef.current?.toggleMute()}
+          onEnterSoloPractice={() => engineRef.current?.enterSoloPractice()}
+          getProfileUrl={handleGetProfileUrl}
+        />
+      )}
+
+      {hud.phase !== 'title' && hud.phase !== 'lobby' && (
         <GameHud
           hud={hud}
           onToggleMute={() => engineRef.current?.toggleMute()}
@@ -119,7 +142,7 @@ export default function App() {
       )}
 
       <TouchControls
-        visible={hud.phase === 'playing'}
+        visible={showTouchJoystick}
         onVectorChange={(x, y) => engineRef.current?.setTouchVector(x, y)}
       />
 
@@ -129,6 +152,7 @@ export default function App() {
         onRestart={() => engineRef.current?.restartRound()}
         onNextKitchen={() => engineRef.current?.nextKitchen()}
         onTitle={() => engineRef.current?.returnToTitle()}
+        onSoloPractice={() => engineRef.current?.enterSoloPractice()}
       />
 
       <BadgesModal

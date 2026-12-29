@@ -1,8 +1,10 @@
-export type GamePhase = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
+export type GamePhase = 'title' | 'lobby' | 'playing' | 'paused' | 'victory' | 'gameover';
 
 export type PlayMode = 'mouse' | 'cat' | 'local2p' | 'room';
 
 export type PlayerRole = 'mouse' | 'cat';
+
+export type RoomSeat = 'mouse' | 'cat' | 'spectator';
 
 export type PropKind =
   | 'table'
@@ -209,6 +211,14 @@ export interface SimState {
   /** Optional networked remote control flags */
   aiDisabledForMouse: boolean;
   aiDisabledForCat: boolean;
+  /** Explicitly allow AI fallback in room mode when a seat is empty */
+  roomMouseIsAi?: boolean;
+  roomCatIsAi?: boolean;
+}
+
+export interface RoomParticipantInfo {
+  id: string;
+  role: 'OWNER' | 'GUEST';
 }
 
 export interface HudSnapshot {
@@ -251,16 +261,128 @@ export interface HudSnapshot {
   ownerLeft: boolean;
   myId: string;
   myRole: 'OWNER' | 'GUEST' | '';
-  roomParticipants: { id: string; role: 'OWNER' | 'GUEST' }[];
+  roomParticipants: RoomParticipantInfo[];
+  roomMousePlayerId: string;
+  roomCatPlayerId: string;
+  roomSeat: RoomSeat;
+  roomPhase: 'lobby' | 'playing' | 'paused' | 'ended';
+  roomSpectatorCount: number;
+  roomIsSoloPractice: boolean;
   assignedRole: PlayerRole;
   roomOpponentId: string | null;
   roomWaitingForOpponent: boolean;
   displayMode: 'NORMAL' | 'MINIMIZED' | '';
 }
 
+export interface ActorNetState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  fx: number;
+  fy: number;
+  gp: number;
+  sx: number;
+  sy: number;
+  d: number; // dashTimer
+  dc: number; // dashCooldown
+  b: number; // boostTimer
+  p: number; // paybackTimer
+  iv: number; // invulnTimer
+  hf: number; // hitFlashTimer
+  ba: number; // bananaAmmo
+  st: CatState;
+  at: number; // aiTimer
+  tdx: number;
+  tdy: number;
+}
+
+export interface PowerUpNetState {
+  id: string;
+  x: number;
+  y: number;
+  k: PowerUpKind;
+  a: boolean;
+  pb?: boolean;
+}
+
+export interface WorldSnapshot {
+  seq: number;
+  k: number; // kitchenIndex
+  ph: 'playing' | 'paused' | 'victory' | 'gameover';
+  t: number; // timeRemaining
+  e: number; // elapsed
+  sc: number; // score
+  cb: number; // combo
+  cc: number; // cheesesCollected
+  tr: number; // tricksCount
+  sl: number; // slipsTriggered
+  fv: boolean; // feverActive
+  w: PlayerRole | null;
+  cm: number[]; // collected cheese indices
+  trp: boolean[]; // armed states for traps
+  pu: PowerUpNetState[];
+  sp: {
+    x: number;
+    y: number;
+    fx: number;
+    st: SpikeState;
+    gp: number;
+  };
+  m: ActorNetState;
+  c: ActorNetState;
+}
+
 export type NetMessage =
-  | { type: 'LOBBY_SYNC'; kitchenIndex: number; catPlayerId: string; mousePlayerId: string; phase: 'lobby' | 'playing' }
-  | { type: 'ROUND_START'; kitchenIndex: number; catPlayerId: string; mousePlayerId: string; seed?: number }
-  | { type: 'MOVE'; role: PlayerRole; x: number; y: number; vx: number; vy: number; fx: number; fy: number; dash: number; boost: number; dizzy: number }
-  | { type: 'STATE_EVENT'; kind: 'cheese' | 'powerup' | 'drop' | 'slip' | 'hit' | 'end'; id?: string; x?: number; y?: number; score?: number; lives?: number; winner?: PlayerRole | null }
-  | { type: 'REMATCH' };
+  | { type: 'SYNC_REQUEST' }
+  | { type: 'PICK_ROLE'; seat: RoomSeat }
+  | {
+      type: 'LOBBY_SYNC';
+      kitchenIndex: number;
+      mousePlayerId: string;
+      catPlayerId: string;
+      roomPhase: 'lobby' | 'playing' | 'paused' | 'ended';
+      rev: number;
+    }
+  | {
+      type: 'ROUND_START';
+      kitchenIndex: number;
+      mousePlayerId: string;
+      catPlayerId: string;
+      mouseIsAi: boolean;
+      catIsAi: boolean;
+      rev: number;
+    }
+  | {
+      type: 'MATCH_PHASE';
+      phase: 'lobby' | 'paused' | 'playing';
+      rev: number;
+    }
+  | {
+      type: 'INPUT';
+      seq: number;
+      up: boolean;
+      down: boolean;
+      left: boolean;
+      right: boolean;
+      dash: boolean;
+      trap: boolean;
+    }
+  | {
+      type: 'SNAPSHOT';
+      snap: WorldSnapshot;
+    }
+  | {
+      type: 'WORLD_EVENT';
+      event: WorldEvent;
+    }
+  | {
+      type: 'ROUND_END';
+      winner: PlayerRole | null;
+      score: number;
+      cheesesCollected: number;
+      tricksCount: number;
+      slipsTriggered: number;
+      timeRemaining: number;
+      rev: number;
+    };
