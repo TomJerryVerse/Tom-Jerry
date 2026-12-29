@@ -14,7 +14,7 @@ const EMAIL_TEMPLATE = `App Name: ${APP_NAME}
 App Description: ${APP_DESC}
 GitHub Username: <your-github-username>
 GitHub Repository: <your-repository-name>
-App Path: tom-and-jerry
+App Path: /
 Contact Email: <your-email>`;
 
 export function PublishGuideModal({ open, onClose }: PublishGuideModalProps) {
@@ -77,10 +77,10 @@ export function PublishGuideModal({ open, onClose }: PublishGuideModalProps) {
 
         <ol className="text-xs sm:text-sm font-bold text-[#2A211B] space-y-2 list-decimal list-inside leading-relaxed">
           <li>
-            Build the app (<code className="font-mono bg-[#EEDFB9] px-1 rounded">npm run build</code>) and push the <code className="font-mono bg-[#EEDFB9] px-1 rounded">dist/</code> contents to a public GitHub repo (e.g. inside <code className="font-mono bg-[#EEDFB9] px-1 rounded">cheese-chase/</code>).
+            Push this repo to GitHub (the auto-deploy workflow is already added at <code className="font-mono bg-[#EEDFB9] px-1 rounded">.github/workflows/deploy.yml</code>).
           </li>
           <li>
-            Enable <strong>GitHub Pages</strong> so <code className="font-mono bg-[#EEDFB9] px-1 rounded">index.html</code> and <code className="font-mono bg-[#EEDFB9] px-1 rounded">icon.png</code> are live publicly.
+            In GitHub, go to <strong>Settings → Pages → Source</strong> and select <strong>GitHub Actions</strong>. Both <code className="font-mono bg-[#EEDFB9] px-1 rounded">index.html</code> and <code className="font-mono bg-[#EEDFB9] px-1 rounded">icon.png</code> will deploy live automatically!
           </li>
           <li>
             Test inside any Free4Talk room by adding <code className="font-mono bg-[#EEDFB9] px-1 rounded">?app-store-dev=true</code> to the room URL.
