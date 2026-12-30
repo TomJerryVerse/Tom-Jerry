@@ -24,7 +24,7 @@ export function TouchControls({ visible, onVectorChange }: TouchControlsProps) {
     const rect = pad.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    const maxR = rect.width * 0.36;
+    const maxR = rect.width * 0.34;
     let dx = clientX - cx;
     let dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
@@ -39,7 +39,7 @@ export function TouchControls({ visible, onVectorChange }: TouchControlsProps) {
   return (
     <div
       ref={padRef}
-      className="fixed bottom-4 left-4 z-20 w-28 h-28 rounded-full bg-[#FAF3E0]/80 border-3 border-[#2A211B] shadow-[0_4px_0_#2A211B] touch-none flex items-center justify-center lg:hidden select-none"
+      className="fixed bottom-2 right-2 sm:bottom-4 sm:right-4 z-20 w-[76px] h-[76px] sm:w-24 sm:h-24 rounded-full bg-[#FAF3E0]/70 border-2 sm:border-3 border-[#2A211B] shadow-[0_3px_0_#2A211B] sm:shadow-[0_4px_0_#2A211B] touch-none flex items-center justify-center lg:hidden select-none"
       onPointerDown={(e) => {
         e.stopPropagation();
         activePointer.current = e.pointerId;
@@ -69,12 +69,12 @@ export function TouchControls({ visible, onVectorChange }: TouchControlsProps) {
       aria-label="Touch joystick control"
     >
       {/* Subtle 4-way directional arrows inside the joystick base */}
-      <span aria-hidden="true" className="absolute top-2 text-[10px] font-black text-[#6B4423]/70 pointer-events-none">▲</span>
-      <span aria-hidden="true" className="absolute bottom-2 text-[10px] font-black text-[#6B4423]/70 pointer-events-none">▼</span>
-      <span aria-hidden="true" className="absolute left-2.5 text-[10px] font-black text-[#6B4423]/70 pointer-events-none">◀</span>
-      <span aria-hidden="true" className="absolute right-2.5 text-[10px] font-black text-[#6B4423]/70 pointer-events-none">▶</span>
+      <span aria-hidden="true" className="absolute top-1 sm:top-1.5 text-[8px] sm:text-[10px] font-black text-[#6B4423]/70 pointer-events-none">▲</span>
+      <span aria-hidden="true" className="absolute bottom-1 sm:bottom-1.5 text-[8px] sm:text-[10px] font-black text-[#6B4423]/70 pointer-events-none">▼</span>
+      <span aria-hidden="true" className="absolute left-1.5 sm:left-2 text-[8px] sm:text-[10px] font-black text-[#6B4423]/70 pointer-events-none">◀</span>
+      <span aria-hidden="true" className="absolute right-1.5 sm:right-2 text-[8px] sm:text-[10px] font-black text-[#6B4423]/70 pointer-events-none">▶</span>
       <div
-        className={`w-12 h-12 rounded-full border-3 border-[#2A211B] pointer-events-none transition-colors ${
+        className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full border-2 sm:border-3 border-[#2A211B] pointer-events-none transition-colors ${
           active ? 'bg-[#FFE047]' : 'bg-[#F5B727]'
         }`}
         style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}

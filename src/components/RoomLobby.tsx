@@ -1,6 +1,7 @@
 import { Crown, Eye, Play, RotateCcw, Settings2, Users, Volume2, VolumeX } from 'lucide-react';
 import { KITCHENS } from '../game/kitchens';
 import type { HudSnapshot, RoomSeat } from '../game/types';
+import { type GetProfileUrlFn, ProfileAvatar, ProfileName } from './Free4TalkProfile';
 import { CatMiniIcon, CheeseChaseLogo, MouseMiniIcon } from './Icons';
 
 interface RoomLobbyProps {
@@ -11,7 +12,26 @@ interface RoomLobbyProps {
   onStartMatch: () => void;
   onToggleMute: () => void;
   onEnterSoloPractice: () => void;
-  getProfileUrl: (type: 'name' | 'avatar', id: string) => string;
+  getProfileUrl: GetProfileUrlFn;
+}
+
+function RoleBadge({ isMe, isOwner }: { isMe: boolean; isOwner: boolean }) {
+  if (isOwner) {
+    return (
+      <span className="inline-flex items-center gap-0.5 rounded-md bg-[#FFE047] border border-[#2A211B] px-1 py-0.5 text-[9px] font-black leading-none text-[#2A211B] whitespace-nowrap shrink-0">
+        <Crown className="w-2.5 h-2.5 fill-[#2A211B]" />
+        {isMe ? 'YOU·HOST' : 'HOST'}
+      </span>
+    );
+  }
+  if (isMe) {
+    return (
+      <span className="rounded-md bg-[#2A211B] px-1.5 py-0.5 text-[9px] font-black leading-none text-[#FAF3E0] whitespace-nowrap shrink-0">
+        YOU
+      </span>
+    );
+  }
+  return null;
 }
 
 function PlayerIdentity({
@@ -25,33 +45,34 @@ function PlayerIdentity({
   isMe: boolean;
   isOwner: boolean;
   compact?: boolean;
-  getProfileUrl: (type: 'name' | 'avatar', id: string) => string;
+  getProfileUrl: GetProfileUrlFn;
 }) {
+  if (compact) {
+    return (
+      <div className="flex items-center gap-1.5 min-w-0">
+        <ProfileAvatar id={id} size={20} getProfileUrl={getProfileUrl} />
+        <ProfileName
+          id={id}
+          height={18}
+          fontSize={12}
+          className="w-[100px] sm:w-[120px] shrink-0"
+          getProfileUrl={getProfileUrl}
+        />
+        <RoleBadge isMe={isMe} isOwner={isOwner} />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-center justify-center gap-1.5 min-w-0">
-      <iframe
-        src={getProfileUrl('avatar', id)}
-        sandbox="allow-scripts allow-same-origin"
-        title="Player avatar"
-        className={`${compact ? 'w-5 h-5' : 'w-7 h-7'} rounded-full border-2 border-[#2A211B] bg-[#FAF3E0] pointer-events-none shrink-0`}
+    <div className="flex items-center justify-center gap-2 w-full min-w-0 px-1">
+      <ProfileAvatar id={id} size={28} getProfileUrl={getProfileUrl} />
+      <ProfileName
+        id={id}
+        height={20}
+        fontSize={13}
+        className="flex-1 min-w-0 max-w-[165px]"
+        getProfileUrl={getProfileUrl}
       />
-      <iframe
-        src={getProfileUrl('name', id)}
-        sandbox="allow-scripts allow-same-origin"
-        title="Player name"
-        className={`${compact ? 'w-20 h-4' : 'w-24 sm:w-28 h-5'} border-0 bg-transparent pointer-events-none shrink-0`}
-      />
-      {isOwner && (
-        <span className="inline-flex items-center gap-0.5 rounded-md bg-[#FFE047] border border-[#2A211B] px-1 py-0.5 text-[9px] font-black text-[#2A211B] whitespace-nowrap shrink-0">
-          <Crown className="w-2.5 h-2.5 fill-[#2A211B]" />
-          {isMe ? 'YOU·HOST' : 'HOST'}
-        </span>
-      )}
-      {!isOwner && isMe && (
-        <span className="rounded-md bg-[#2A211B] px-1.5 py-0.5 text-[9px] font-black text-[#FAF3E0] whitespace-nowrap shrink-0">
-          YOU
-        </span>
-      )}
     </div>
   );
 }
@@ -181,11 +202,19 @@ export function RoomLobby({
                 isMouseMe ? 'bg-[#F5E1C8]' : 'bg-[#EFE3CA]'
               }`}
             >
-              <div className="flex items-center gap-1.5 font-display text-base sm:text-lg font-bold text-[#2A211B]">
-                <MouseMiniIcon className="w-5 h-5" />
-                <span>Jerry</span>
+              <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 font-display text-base sm:text-lg font-bold text-[#2A211B]">
+                <span className="inline-flex items-center gap-1.5">
+                  <MouseMiniIcon className="w-5 h-5" />
+                  <span>Jerry</span>
+                </span>
+                {hud.roomMousePlayerId && (
+                  <RoleBadge
+                    isMe={isMouseMe}
+                    isOwner={hud.roomMousePlayerId === ownerId}
+                  />
+                )}
               </div>
-              <div className="min-h-[28px] flex items-center justify-center w-full overflow-hidden">
+              <div className="min-h-[34px] flex items-center justify-center w-full overflow-hidden">
                 {hud.roomMousePlayerId ? (
                   <PlayerIdentity
                     id={hud.roomMousePlayerId}
@@ -226,11 +255,19 @@ export function RoomLobby({
                 isCatMe ? 'bg-[#D7E3EE]' : 'bg-[#EFE3CA]'
               }`}
             >
-              <div className="flex items-center gap-1.5 font-display text-base sm:text-lg font-bold text-[#2A211B]">
-                <CatMiniIcon className="w-5 h-5" />
-                <span>Tom</span>
+              <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 font-display text-base sm:text-lg font-bold text-[#2A211B]">
+                <span className="inline-flex items-center gap-1.5">
+                  <CatMiniIcon className="w-5 h-5" />
+                  <span>Tom</span>
+                </span>
+                {hud.roomCatPlayerId && (
+                  <RoleBadge
+                    isMe={isCatMe}
+                    isOwner={hud.roomCatPlayerId === ownerId}
+                  />
+                )}
               </div>
-              <div className="min-h-[28px] flex items-center justify-center w-full overflow-hidden">
+              <div className="min-h-[34px] flex items-center justify-center w-full overflow-hidden">
                 {hud.roomCatPlayerId ? (
                   <PlayerIdentity
                     id={hud.roomCatPlayerId}

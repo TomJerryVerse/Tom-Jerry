@@ -173,12 +173,24 @@ export class CartoonRenderer {
       ctx.fillRect(x, 0, stripe, viewportH);
     }
 
-    // Fit arena cleanly with comfortable margin on desktop and Free4Talk iframes
-    const padX = Math.max(10, Math.min(28, viewportW * 0.025));
-    const padTop = Math.max(66, viewportH * 0.092);
-    const padBottom = sim.phase === 'title' || sim.phase === 'lobby' ? 50 : Math.max(62, viewportH * 0.088);
-    const availW = Math.max(200, viewportW - padX * 2);
-    const availH = Math.max(180, viewportH - padTop - padBottom);
+    // Fit arena cleanly with maximized board size on mobile/compact Free4Talk iframes
+    const isCompact = viewportW < 640 || viewportH < 520;
+    const padX = isCompact
+      ? Math.max(4, Math.min(10, viewportW * 0.012))
+      : Math.max(10, Math.min(28, viewportW * 0.025));
+    const padTop = isCompact
+      ? Math.max(40, viewportH * 0.095)
+      : Math.max(66, viewportH * 0.092);
+    const padBottom =
+      sim.phase === 'title' || sim.phase === 'lobby'
+        ? isCompact
+          ? 24
+          : 50
+        : isCompact
+          ? Math.max(42, viewportH * 0.095)
+          : Math.max(62, viewportH * 0.088);
+    const availW = Math.max(120, viewportW - padX * 2);
+    const availH = Math.max(120, viewportH - padTop - padBottom);
     const scale = Math.min(availW / k.width, availH / k.height);
     const drawW = k.width * scale;
     const drawH = k.height * scale;

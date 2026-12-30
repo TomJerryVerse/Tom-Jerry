@@ -23,6 +23,16 @@ export interface F4THandlers {
   onMessage?: (from: string, data: unknown) => void;
 }
 
+export interface ProfileUrlOptions {
+  size?: number;
+  width?: string;
+  height?: number;
+  fontSize?: number;
+  fontWeight?: string;
+  color?: string;
+  textAlign?: 'left' | 'center' | 'right';
+}
+
 const DEFAULT_PARENT_ORIGIN = 'https://www.free4talk.com';
 const LOCAL_DEV_PARENT_ORIGIN = 'http://localhost:6969';
 

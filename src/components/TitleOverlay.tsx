@@ -2,6 +2,7 @@ import { Flame, Info, Play, Star, Trophy, Users, Volume2, VolumeX } from 'lucide
 import { KITCHENS } from '../game/kitchens';
 import { BADGE_DEFS } from '../game/progress';
 import type { HudSnapshot, PlayMode } from '../game/types';
+import { type GetProfileUrlFn, ProfileAvatar, ProfileName } from './Free4TalkProfile';
 import { CatMiniIcon, CheeseChaseLogo, MouseMiniIcon } from './Icons';
 
 interface TitleOverlayProps {
@@ -12,7 +13,7 @@ interface TitleOverlayProps {
   onToggleMute: () => void;
   onOpenBadges: () => void;
   onOpenPublishGuide: () => void;
-  getProfileUrl: (type: 'name' | 'avatar', id: string) => string;
+  getProfileUrl: GetProfileUrlFn;
 }
 
 export function TitleOverlay({
@@ -106,17 +107,13 @@ export function TitleOverlay({
                   key={p.id}
                   className="flex items-center gap-1.5 rounded-lg bg-[#EEDFB9] px-2 py-1 border-2 border-[#2A211B]"
                 >
-                  <iframe
-                    src={getProfileUrl('avatar', p.id)}
-                    sandbox="allow-scripts allow-same-origin"
-                    title="Player avatar"
-                    className="w-6 h-6 rounded-full border-0 bg-transparent pointer-events-none"
-                  />
-                  <iframe
-                    src={getProfileUrl('name', p.id)}
-                    sandbox="allow-scripts allow-same-origin"
-                    title="Player name"
-                    className="w-20 h-5 border-0 bg-transparent pointer-events-none"
+                  <ProfileAvatar id={p.id} size={22} getProfileUrl={getProfileUrl} borderClassName="border border-[#2A211B]" />
+                  <ProfileName
+                    id={p.id}
+                    height={18}
+                    fontSize={12}
+                    className="w-[88px] shrink-0"
+                    getProfileUrl={getProfileUrl}
                   />
                 </div>
               ))}

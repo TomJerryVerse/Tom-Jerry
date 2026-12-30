@@ -7,6 +7,7 @@ import { StatusModal } from './components/StatusModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
 import { GameEngine } from './game/engine';
+import type { ProfileUrlOptions } from './free4talk/sdk';
 import type { HudSnapshot, PlayMode } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -89,9 +90,12 @@ export default function App() {
     engineRef.current?.startGame();
   }, []);
 
-  const handleGetProfileUrl = useCallback((type: 'name' | 'avatar', id: string) => {
-    return engineRef.current?.getFree4TalkProfileUrl(type, id) ?? '';
-  }, []);
+  const handleGetProfileUrl = useCallback(
+    (type: 'name' | 'avatar', id: string, opts?: ProfileUrlOptions) => {
+      return engineRef.current?.getFree4TalkProfileUrl(type, id, opts) ?? '';
+    },
+    [],
+  );
 
   const isRoomActive = hud.isFree4Talk && !hud.roomIsSoloPractice;
   const showTouchJoystick =

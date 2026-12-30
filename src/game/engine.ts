@@ -1386,14 +1386,38 @@ export class GameEngine {
     this.rafId = window.requestAnimationFrame(this.loop);
   };
 
-  public getFree4TalkProfileUrl(type: 'name' | 'avatar', id: string): string {
-    return this.f4t.getClientProfileUrl(type, id, {
-      fontFamily: 'Nunito, sans-serif',
-      fontSize: '13px',
-      fontWeight: 'bold',
-      color: '#2A211B',
-      width: type === 'avatar' ? '28px' : '118px',
-      height: type === 'avatar' ? '28px' : '20px',
+  public getFree4TalkProfileUrl(
+    type: 'name' | 'avatar',
+    id: string,
+    opts?: {
+      size?: number;
+      width?: string;
+      height?: number;
+      fontSize?: number;
+      fontWeight?: string;
+      color?: string;
+      textAlign?: 'left' | 'center' | 'right';
+    },
+  ): string {
+    if (type === 'avatar') {
+      const size = Math.round(opts?.size ?? 24);
+      return this.f4t.getClientProfileUrl('avatar', id, {
+        width: `${size}px`,
+        height: `${size}px`,
+        overflow: 'hidden',
+      });
+    }
+    const height = Math.round(opts?.height ?? 20);
+    const fontSize = Math.round(opts?.fontSize ?? 13);
+    return this.f4t.getClientProfileUrl('name', id, {
+      fontFamily: 'Nunito, system-ui, -apple-system, sans-serif',
+      fontSize: `${fontSize}px`,
+      fontWeight: opts?.fontWeight ?? '700',
+      lineHeight: `${height}px`,
+      color: opts?.color ?? '#2A211B',
+      textAlign: opts?.textAlign ?? 'left',
+      width: opts?.width ?? '100%',
+      height: `${height}px`,
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',
