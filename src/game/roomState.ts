@@ -49,7 +49,8 @@ export function getSpectatorCount(
 
 /**
  * Authoritative Owner reducer: validates and applies a player's role pick.
- * A player may pick 'mouse' or 'cat' only if that seat is empty (or already theirs).
+ * Both the room Owner AND Guests may sit as Jerry ('mouse') or Tom ('cat')
+ * as long as that seat is empty (or switch straight from the other seat).
  * Picking 'spectator' releases whichever seat they held.
  */
 export function applyRolePick(
@@ -57,12 +58,14 @@ export function applyRolePick(
   playerId: string,
   requestedSeat: RoomSeat,
   participants: RoomParticipantInfo[],
+  allowUnlisted = false,
 ): { changed: boolean; next: RoomLobbyState } {
-  if (!playerId) return { changed: false, next: lobby };
+  const pid = String(playerId || '').trim();
+  if (!pid) return { changed: false, next: lobby };
   if (lobby.roomPhase !== 'lobby' && lobby.roomPhase !== 'ended') {
     return { changed: false, next: lobby };
   }
-  if (!participants.some((p) => p.id === playerId)) {
+  if (!allowUnlisted && !participants.some((p) => String(p.id) === pid)) {
     return { changed: false, next: lobby };
   }
 
@@ -70,19 +73,19 @@ export function applyRolePick(
   let catPlayerId = lobby.catPlayerId;
 
   if (requestedSeat === 'spectator') {
-    if (mousePlayerId === playerId) mousePlayerId = '';
-    else if (catPlayerId === playerId) catPlayerId = '';
+    if (mousePlayerId === pid) mousePlayerId = '';
+    else if (catPlayerId === pid) catPlayerId = '';
     else return { changed: false, next: lobby };
   } else if (requestedSeat === 'mouse') {
-    if (mousePlayerId === playerId) return { changed: false, next: lobby };
+    if (mousePlayerId === pid) return { changed: false, next: lobby };
     if (mousePlayerId !== '') return { changed: false, next: lobby };
-    if (catPlayerId === playerId) catPlayerId = '';
-    mousePlayerId = playerId;
+    if (catPlayerId === pid) catPlayerId = '';
+    mousePlayerId = pid;
   } else if (requestedSeat === 'cat') {
-    if (catPlayerId === playerId) return { changed: false, next: lobby };
+    if (catPlayerId === pid) return { changed: false, next: lobby };
     if (catPlayerId !== '') return { changed: false, next: lobby };
-    if (mousePlayerId === playerId) mousePlayerId = '';
-    catPlayerId = playerId;
+    if (mousePlayerId === pid) mousePlayerId = '';
+    catPlayerId = pid;
   }
 
   return {
@@ -97,13 +100,41 @@ export function applyRolePick(
 }
 
 /**
+ * Clears both player seats (Owner-only convenience control in lobby).
+ */
+export function resetLobbySeats(
+  lobby: RoomLobbyState,
+  isOwner: boolean,
+): { changed: boolean; next: RoomLobbyState } {
+  if (!isOwner) return { changed: false, next: lobby };
+  if (lobby.roomPhase !== 'lobby' && lobby.roomPhase !== 'ended') {
+    return { changed: false, next: lobby };
+  }
+  if (!lobby.mousePlayerId && !lobby.catPlayerId) {
+    return { changed: false, next: lobby };
+  }
+  return {
+    changed: true,
+    next: {
+      ...lobby,
+      mousePlayerId: '',
+      catPlayerId: '',
+      rev: lobby.rev + 1,
+    },
+  };
+}
+
+/**
  * Releases Jerry/Tom seats if a player disconnects from the Free4Talk room.
+ * Never evicts protectId (the local Owner) during transient list updates.
  */
 export function pruneDisconnectedSeats(
   lobby: RoomLobbyState,
   participants: RoomParticipantInfo[],
+  protectId = '',
 ): { changed: boolean; next: RoomLobbyState } {
-  const present = new Set(participants.map((p) => p.id));
+  const present = new Set(participants.map((p) => String(p.id)));
+  if (protectId) present.add(protectId);
   const mousePlayerId = lobby.mousePlayerId && present.has(lobby.mousePlayerId) ? lobby.mousePlayerId : '';
   const catPlayerId = lobby.catPlayerId && present.has(lobby.catPlayerId) ? lobby.catPlayerId : '';
   if (mousePlayerId === lobby.mousePlayerId && catPlayerId === lobby.catPlayerId) {

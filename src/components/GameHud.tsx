@@ -81,11 +81,17 @@ export function GameHud({
             ) : isSpectator ? (
               <div className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider text-[#4F7396] whitespace-nowrap">
                 <Eye className="w-3 h-3" />
-                <span>Spectating</span>
+                <span>{hud.myRole === 'OWNER' ? 'Host · Watch' : 'Spectating'}</span>
               </div>
             ) : isRoom ? (
               <div className="text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider text-[#6B4423] whitespace-nowrap">
-                {hud.roomSeat === 'cat' ? 'Playing Tom' : 'Playing Jerry'}
+                {hud.myRole === 'OWNER'
+                  ? hud.roomSeat === 'cat'
+                    ? 'Host · Tom'
+                    : 'Host · Jerry'
+                  : hud.roomSeat === 'cat'
+                    ? 'Playing Tom'
+                    : 'Playing Jerry'}
               </div>
             ) : (
               <div className="hidden sm:block text-[10px] font-extrabold uppercase tracking-wider text-[#6B4423] whitespace-nowrap">

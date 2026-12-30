@@ -17,6 +17,7 @@ import {
   getParticipantSeat,
   getSpectatorCount,
   pruneDisconnectedSeats,
+  resetLobbySeats,
   sanitizeInput,
   serializeSnapshot,
   type RoomLobbyState,
@@ -113,26 +114,31 @@ export class GameEngine {
     this.f4t = new Free4TalkClient({
       onMe: (me) => {
         this.isFree4Talk = true;
-        this.myId = me.id;
+        this.myId = String(me.id);
         this.myRole = me.role;
         this.enterSharedLobbyIfReady();
         this.emitHud(true);
       },
       onParticipants: (list) => {
         this.isFree4Talk = true;
+        const normalized = list.map((p) => ({ id: String(p.id), role: p.role }));
         const prevIds = new Set(this.roomParticipants.map((p) => p.id));
         const hadOwner = this.roomParticipants.some((p) => p.role === 'OWNER');
-        const hasOwner = list.some((p) => p.role === 'OWNER');
-        if (hadOwner && !hasOwner) {
-          this.ownerLeft = true;
-        } else if (hasOwner) {
+        const hasOwner = normalized.some((p) => p.role === 'OWNER');
+        if (this.myRole !== 'OWNER') {
+          if (hadOwner && !hasOwner) {
+            this.ownerLeft = true;
+          } else if (hasOwner) {
+            this.ownerLeft = false;
+          }
+        } else {
           this.ownerLeft = false;
         }
-        this.roomParticipants = list;
+        this.roomParticipants = normalized;
         this.enterSharedLobbyIfReady();
 
         if (this.myRole === 'OWNER' && !this.roomIsSoloPractice) {
-          const pruned = pruneDisconnectedSeats(this.lobby, list);
+          const pruned = pruneDisconnectedSeats(this.lobby, normalized, this.myId);
           if (pruned.changed) {
             this.lobby = pruned.next;
             // Clear buffered inputs if a seated player left
@@ -148,7 +154,7 @@ export class GameEngine {
             this.broadcastLobbySync();
           }
 
-          const newJoiners = list
+          const newJoiners = normalized
             .map((p) => p.id)
             .filter((id) => id && id !== this.myId && !prevIds.has(id));
           if (newJoiners.length > 0) {
@@ -272,7 +278,7 @@ export class GameEngine {
         return;
       }
       if (msg.type === 'PICK_ROLE') {
-        const res = applyRolePick(this.lobby, from, msg.seat, this.roomParticipants);
+        const res = applyRolePick(this.lobby, String(from), msg.seat, this.roomParticipants, true);
         if (res.changed) {
           this.lobby = res.next;
           this.audio.playClick();
@@ -495,19 +501,33 @@ export class GameEngine {
   }
 
   public pickRoomSeat(seat: RoomSeat): void {
-    if (!this.isRoomActive() || !this.myId) return;
+    if (!this.isRoomActive()) return;
     this.audio.unlock();
     if (this.myRole === 'OWNER') {
-      const res = applyRolePick(this.lobby, this.myId, seat, this.roomParticipants);
+      const ownerSeatId = this.myId || this.getOwnerId() || 'owner';
+      if (!this.myId) this.myId = ownerSeatId;
+      const res = applyRolePick(this.lobby, ownerSeatId, seat, this.roomParticipants, true);
       if (res.changed) {
         this.lobby = res.next;
         this.audio.playClick();
         this.broadcastLobbySync();
         this.emitHud(true);
       }
-    } else {
+    } else if (this.myId) {
       this.audio.playClick();
       this.sendToOwner({ type: 'PICK_ROLE', seat }, 'TCP');
+    }
+  }
+
+  public resetRoomSeats(): void {
+    if (!this.isRoomActive() || this.myRole !== 'OWNER') return;
+    const res = resetLobbySeats(this.lobby, true);
+    if (res.changed) {
+      this.lobby = res.next;
+      this.audio.unlock();
+      this.audio.playClick();
+      this.broadcastLobbySync();
+      this.emitHud(true);
     }
   }
 
@@ -1193,6 +1213,12 @@ export class GameEngine {
           } satisfies NetMessage,
           'TCP',
         );
+        // Personalize end-of-round phase for the Owner too when Owner plays Jerry or Tom!
+        const mySeat = this.getMyRoomSeat();
+        if (mySeat !== 'spectator') {
+          this.sim.phase = this.sim.winner === mySeat ? 'victory' : 'gameover';
+          this.syncBodyState('gameover');
+        }
       }
       this.emitHud(true);
     }

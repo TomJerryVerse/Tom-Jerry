@@ -9,6 +9,7 @@ import {
   getParticipantSeat,
   getSpectatorCount,
   pruneDisconnectedSeats,
+  resetLobbySeats,
   serializeSnapshot,
 } from './roomState';
 import { createSim } from './rules';
@@ -147,4 +148,33 @@ test('room role picking is locked during active match', () => {
   const midMatchPick = applyRolePick(lobby, 'guest-1', 'cat', ROOM_3);
   assert.equal(midMatchPick.changed, false);
   assert.equal(lobby.catPlayerId, '');
+});
+
+test('owner can sit before participant list syncs, switch directly, and reset seats', () => {
+  let lobby = createInitialLobby();
+
+  // Owner sits as Jerry before PARTICIPANT_LIST arrives (allowUnlisted = true)
+  const ownerSit = applyRolePick(lobby, 'owner-1', 'mouse', [], true);
+  assert.equal(ownerSit.changed, true);
+  lobby = ownerSit.next;
+  assert.equal(lobby.mousePlayerId, 'owner-1');
+
+  // Transient participant list missing owner must NOT evict protected owner seat
+  const kept = pruneDisconnectedSeats(lobby, [{ id: 'guest-1', role: 'GUEST' }], 'owner-1');
+  assert.equal(kept.changed, false);
+  assert.equal(kept.next.mousePlayerId, 'owner-1');
+
+  // Owner switches directly from Jerry to Tom in one click
+  const switchRes = applyRolePick(lobby, 'owner-1', 'cat', ROOM_3, true);
+  assert.equal(switchRes.changed, true);
+  lobby = switchRes.next;
+  assert.equal(lobby.mousePlayerId, '');
+  assert.equal(lobby.catPlayerId, 'owner-1');
+
+  // Guest cannot reset seats; Owner can
+  assert.equal(resetLobbySeats(lobby, false).changed, false);
+  const cleared = resetLobbySeats(lobby, true);
+  assert.equal(cleared.changed, true);
+  assert.equal(cleared.next.mousePlayerId, '');
+  assert.equal(cleared.next.catPlayerId, '');
 });

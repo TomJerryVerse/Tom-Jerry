@@ -122,6 +122,7 @@ export default function App() {
         <RoomLobby
           hud={hud}
           onPickSeat={(seat) => engineRef.current?.pickRoomSeat(seat)}
+          onResetSeats={() => engineRef.current?.resetRoomSeats()}
           onSelectKitchen={(idx) => engineRef.current?.selectKitchen(idx)}
           onStartMatch={() => engineRef.current?.startRoomMatch()}
           onToggleMute={() => engineRef.current?.toggleMute()}
