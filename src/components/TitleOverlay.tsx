@@ -34,7 +34,14 @@ export function TitleOverlay({
       {/* Top quiet utility button */}
       <div className="w-full max-w-5xl flex items-center justify-between gap-1.5 sm:gap-2">
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="text-xs sm:text-sm font-bold text-[#2A211B] bg-[#FAF3E0] px-2.5 sm:px-3 py-1.5 rounded-xl cartoon-outline-sm whitespace-nowrap shrink-0">
+          <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#2A211B] bg-[#FAF3E0] pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-xl cartoon-outline-sm whitespace-nowrap shrink-0">
+            <img
+              src="./logo.png"
+              alt="Tom &amp; Jerry icon"
+              width={22}
+              height={22}
+              className="w-5 h-5 sm:w-[22px] sm:h-[22px] rounded-md border border-[#2A211B] object-cover shrink-0"
+            />
             {hud.bestScore > 0 ? (
               <span className="tabular-nums">Best: {hud.bestScore}</span>
             ) : (

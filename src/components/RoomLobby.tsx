@@ -146,11 +146,20 @@ export function RoomLobby({
     <div className="fixed inset-0 z-20 flex flex-col items-center justify-between p-2.5 sm:p-4 pointer-events-none overflow-y-auto">
       {/* Top Bar — mirrors 8 Ball Pool (title left, Sound + Play Offline right) */}
       <div className="w-full max-w-2xl flex items-center justify-between gap-2 shrink-0">
-        <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl bg-[#FAF3E0] px-2.5 sm:px-3 py-1.5 text-xs font-extrabold text-[#2A211B] cartoon-outline-sm whitespace-nowrap">
-          {isOwner && <Crown className="w-3.5 h-3.5 text-[#C97F00] fill-[#FFE047]" />}
+        <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl bg-[#FAF3E0] pl-1.5 pr-2.5 sm:pr-3 py-1 text-xs font-extrabold text-[#2A211B] cartoon-outline-sm whitespace-nowrap">
+          <img
+            src="./logo.png"
+            alt="Tom &amp; Jerry icon"
+            width={22}
+            height={22}
+            className="w-5 h-5 sm:w-[22px] sm:h-[22px] rounded-md border border-[#2A211B] object-cover shrink-0"
+          />
           <span>Tom &amp; Jerry</span>
           <span aria-hidden="true" className="text-[#9E8869]">·</span>
-          <span className="text-[#6B4423]">{isOwner ? 'Host' : 'Guest'}</span>
+          <span className="inline-flex items-center gap-1 text-[#6B4423]">
+            {isOwner && <Crown className="w-3 h-3 text-[#C97F00] fill-[#FFE047]" />}
+            {isOwner ? 'Host' : 'Guest'}
+          </span>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">

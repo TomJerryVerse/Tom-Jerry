@@ -62,10 +62,10 @@ export function PublishGuideModal({ open, onClose }: PublishGuideModalProps) {
         <div className="flex items-center gap-3 rounded-2xl bg-[#EEDFB9] p-3 border-2 border-[#2A211B]">
           <img
             src="./icon.png"
-            alt="Cheese Chase 48x48 Free4Talk icon"
+            alt="Tom &amp; Jerry 48x48 Free4Talk icon"
             width={48}
             height={48}
-            className="w-12 h-12 rounded-xl border-2 border-[#2A211B] shrink-0"
+            className="w-12 h-12 rounded-xl border-2 border-[#2A211B] object-cover shrink-0"
           />
           <div className="text-xs font-bold text-[#2A211B] leading-relaxed">
             <div className="font-display text-base">icon.png · 48 × 48 px</div>
